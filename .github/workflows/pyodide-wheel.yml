@@ -1,11 +1,11 @@
 name: Pyodide wheel (grill-usd-core)
 
-# PR-C (docs/pyodide/PR-C-PLAN.md §7): build the usd-core module set for
-# Pyodide 314 / Emscripten 5.0.3, package it as the grill-usd-core
-# pyemscripten_2026_0_wasm32 wheel, smoke-test it (Node micropip harness +
-# pyodide venv pip install), and optionally publish via PyPI Trusted
-# Publishing (OIDC — no long-lived tokens; requires a trusted publisher
-# configured on the (Test)PyPI grill-usd-core project for this repo/workflow).
+# Build the usd-core module set for Pyodide 314 / Emscripten 5.0.3, package
+# it as the grill-usd-core pyemscripten_2026_0_wasm32 wheel, smoke-test it
+# (Node micropip harness + pyodide venv pip install), and optionally publish
+# via PyPI Trusted Publishing (OIDC — no long-lived tokens; requires a
+# trusted publisher on the (Test)PyPI grill-usd-core project for this
+# repo/workflow). See docs/pyodide/PLAN.md.
 
 permissions:
   contents: read
@@ -56,7 +56,11 @@ jobs:
           python-version: "3.14"
 
       - name: Install host dependencies
-        run: pip install 'pyodide-build>=0.36' jinja2 wheel twine
+        # Pin pyodide-build with the xbuildenv: floating >=0.36 drifts against
+        # 314.0.2 metadata / pyodide-lock. 0.39.4 parses the 314.0.2 lockfile
+        # (pyodide-lock 0.2.x); packager passes --no-mangle for stable
+        # libusd_ms.so names (hash mangling landed in 0.39.1).
+        run: pip install 'pyodide-build==0.39.4' jinja2 wheel twine
 
       # The xbuildenv (Python 3.14.2 cross env) + Emscripten SDK 5.0.3 are the
       # heavyweight downloads; cache them keyed on the pinned version. A drift
@@ -66,7 +70,7 @@ jobs:
         uses: actions/cache@v4
         with:
           path: ~/.cache/pyodide-build
-          key: pyodide-xbuildenv-${{ env.XBUILDENV_VERSION }}-${{ runner.os }}
+          key: pyodide-xbuildenv-${{ env.XBUILDENV_VERSION }}-pyodide-build-0.39.4-${{ runner.os }}
 
       - name: Install pyodide xbuildenv + emsdk
         run: |
@@ -124,12 +128,21 @@ jobs:
         working-directory: build_scripts/pyodide
         run: |
           npm ci
-          node test_usd_import.mjs ../../dist/pyodide/grill_usd_core-*.whl
+          whl=(../../dist/pyodide/grill_usd_core-*.whl)
+          if [[ ${#whl[@]} -ne 1 || ! -f "${whl[0]}" ]]; then
+            echo "expected exactly one wheel, found: ${whl[*]}" >&2
+            exit 1
+          fi
+          node test_usd_import.mjs "${whl[0]}"
 
       - name: pyodide venv smoke test (pip install + round-trip)
         run: |
-          build_scripts/pyodide/test_pyodide_venv.sh \
-            dist/pyodide/grill_usd_core-*.whl
+          whl=(dist/pyodide/grill_usd_core-*.whl)
+          if [[ ${#whl[@]} -ne 1 || ! -f "${whl[0]}" ]]; then
+            echo "expected exactly one wheel, found: ${whl[*]}" >&2
+            exit 1
+          fi
+          bash build_scripts/pyodide/test_pyodide_venv.sh "${whl[0]}"
 
       - name: Upload wheel artifact
         uses: actions/upload-artifact@v4
@@ -157,11 +170,12 @@ jobs:
           repository-url: https://test.pypi.org/legacy/
           packages-dir: dist
 
+  # Tag pushes (pyodide-v*) still run the build job and upload the wheel
+  # artifact; publishing to real PyPI is manual-only via workflow_dispatch
+  # with publish=pypi so an accidental tag cannot release.
   publish-pypi:
     needs: build
-    if: >-
-      (github.event_name == 'workflow_dispatch' && inputs.publish == 'pypi') ||
-      (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/pyodide-v'))
+    if: github.event_name == 'workflow_dispatch' && inputs.publish == 'pypi'
     runs-on: ubuntu-latest
     environment: pypi
     permissions:

@@ -6,7 +6,7 @@
 # rather than the OpenUSD wasm CI toolchain (Emscripten 5.0.7, no Python).
 #
 # Prerequisites:
-#   pip install 'pyodide-build>=0.36'
+#   pip install 'pyodide-build==0.39.4'
 #   pyodide xbuildenv install 314.0.2 --force
 #   pyodide xbuildenv use 314.0.2
 #
@@ -52,21 +52,28 @@ def pyodide_config(key: str) -> str:
 
 
 def ensure_pyodide_314() -> None:
-  """Verify pyodide xbuildenv is Python 3.14 / Emscripten 5.0.3."""
-  py_ver = pyodide_config("python_version")
-  emsdk_ver = pyodide_config("emscripten_version")
-  if not py_ver.startswith("3.14"):
-      print(
-          f"ERROR: pyodide xbuildenv has Python {py_ver}; need 3.14.x.\n"
-          "Run: pyodide xbuildenv install 314.0.2 --force && pyodide xbuildenv use 314.0.2",
-          file=sys.stderr,
-      )
-      sys.exit(1)
-  if not emsdk_ver.startswith("5.0.3"):
-      print(
-          f"WARNING: pyodide xbuildenv has Emscripten {emsdk_ver}; expected 5.0.3",
-          file=sys.stderr,
-      )
+    """Verify pyodide xbuildenv is Python 3.14 / Emscripten 5.0.3."""
+    py_ver = pyodide_config("python_version")
+    emsdk_ver = pyodide_config("emscripten_version")
+    if not py_ver.startswith("3.14"):
+        print(
+            f"ERROR: pyodide xbuildenv has Python {py_ver}; need 3.14.x.\n"
+            "Run: pyodide xbuildenv install 314.0.2 --force && "
+            "pyodide xbuildenv use 314.0.2",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+    if not emsdk_ver.startswith("5.0.3"):
+        print(
+            f"ERROR: pyodide xbuildenv has Emscripten {emsdk_ver}; need 5.0.3.\n"
+            "The wheel tag is hardcoded to pyemscripten_2026_0_wasm32; a "
+            "mismatched emsdk produces an installable but ABI-incorrect wheel.\n"
+            "Run: pyodide xbuildenv install 314.0.2 --force && "
+            "pyodide xbuildenv use 314.0.2 && "
+            "pyodide xbuildenv install-emscripten",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
 
 def emsdk_env() -> dict[str, str]:

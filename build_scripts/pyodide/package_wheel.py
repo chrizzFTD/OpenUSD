@@ -17,7 +17,7 @@ Layout mirrors the native PyPI relocation (build_scripts/pypi/package_files/
 setup.py) adapted for a single monolithic Emscripten side module.
 
 Usage:
-  # Build + install first (or pass --skip-build if inst/ already exists):
+  # Build + install first, then package from that install tree:
   python build_scripts/pyodide/build_spike.py --skip-onetbb --build-target install
   python build_scripts/pyodide/package_wheel.py \
       --build-root build/pyodide-spike \
@@ -230,7 +230,12 @@ def detect_version(
             m = re.match(r"#define PXR_PATCH_VERSION (\d+)", line)
             if m:
                 patch = m.group(1)
-    version = f"{minor}.{patch}" if minor is not None and patch is not None else "0.0.0"
+    if minor is None or patch is None:
+        raise RuntimeError(
+            f"Could not read PXR_MINOR_VERSION / PXR_PATCH_VERSION from {header}. "
+            "Pass --version explicitly, or run build_spike.py --build-target install first."
+        )
+    version = f"{minor}.{patch}"
     if post is not None:
         version += f".post{post}"
     return version
@@ -316,26 +321,22 @@ def build_and_repair(
         repaired.unlink()
 
     # auditwheel repair vendors libusd_ms.so into .libs/ and writes the
-    # $ORIGIN-relative RUNTIME_PATH into every _*.so dylink.0 section. It may
-    # exit non-zero on post-repair introspection but still write the wheel.
-    proc = subprocess.run(
+    # $ORIGIN-relative RUNTIME_PATH into every _*.so dylink.0 section.
+    # --no-mangle keeps the unhashed libusd_ms.so filename (0.39.1+ otherwise
+    # appends a content hash). Fail hard on non-zero — a written file is not
+    # proof the dylink rewrite succeeded.
+    run(
         [
             "pyodide", "auditwheel", "repair",
+            "--no-mangle",
             "--libdir", str(libdir),
             str(unrepaired),
             "--output-dir", str(output_dir),
-        ],
-        check=False,
+        ]
     )
     if not repaired.is_file():
         raise RuntimeError(
-            f"pyodide auditwheel repair failed (exit {proc.returncode})"
-        )
-    if proc.returncode != 0:
-        print(
-            f"WARNING: auditwheel repair exited {proc.returncode} but wheel "
-            f"was written: {repaired}",
-            file=sys.stderr,
+            f"pyodide auditwheel repair produced no wheel at {repaired}"
         )
     return repaired
 

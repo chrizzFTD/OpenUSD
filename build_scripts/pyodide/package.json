@@ -3,6 +3,6 @@
   "private": true,
   "type": "module",
   "dependencies": {
-    "pyodide": "^314.0.1"
+    "pyodide": "314.0.2"
   }
 }
