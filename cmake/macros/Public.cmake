@@ -1402,12 +1402,13 @@ function(pxr_toplevel_epilogue)
             target_compile_definitions(${lib} PRIVATE ${exports})
         endforeach()
 
-        if(BUILD_SHARED_LIBS)
+            if(BUILD_SHARED_LIBS)
             # Shared monolith (native usd_ms, or the Pyodide libusd_ms.so side
             # module). Linking the OBJECT libraries pulls all their objects into
-            # the shared library; -sSIDE_MODULE=1 (added in the prologue for
-            # Pyodide) keeps every TF_REGISTRY_FUNCTION / moduleDeps static
-            # initializer alive, exactly as WHOLE_ARCHIVE did per-module in PR-A.
+            # the shared library (so TF_REGISTRY_FUNCTION / moduleDeps static
+            # initializers run). Under Pyodide, -sSIDE_MODULE=1 (prologue) only
+            # selects the relocatable side-module output format — it is not a
+            # WHOLE_ARCHIVE substitute.
             target_link_libraries(usd_m
                 PUBLIC
                     ${PXR_OBJECT_LIBS}

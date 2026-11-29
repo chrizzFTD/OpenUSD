@@ -286,19 +286,35 @@ if (EMSCRIPTEN)
     endif()
 
     if (${PXR_BUILD_PYODIDE})
+        # Shared monolithic SIDE_MODULE=1 (libusd_ms.so) + thin SIDE_MODULE=2
+        # extensions. Non-monolithic shared is not a supported Pyodide layout.
+        if (NOT ${PXR_BUILD_MONOLITHIC})
+            MESSAGE(STATUS
+                "Setting PXR_BUILD_MONOLITHIC=ON because PXR_BUILD_PYODIDE "
+                "requires the shared usd_ms SIDE_MODULE")
+            set(PXR_BUILD_MONOLITHIC "ON")
+        endif()
         if (NOT ${BUILD_SHARED_LIBS})
             MESSAGE(STATUS
                 "Setting BUILD_SHARED_LIBS=ON because PXR_BUILD_PYODIDE "
                 "requires shared libraries (Emscripten SIDE_MODULE)")
             set(BUILD_SHARED_LIBS "ON")
         endif()
+        if (NOT ${PXR_ENABLE_PYTHON_SUPPORT})
+            message(FATAL_ERROR
+                "PXR_BUILD_PYODIDE requires PXR_ENABLE_PYTHON_SUPPORT=ON")
+        endif()
     elseif (${BUILD_SHARED_LIBS})
         MESSAGE(STATUS 
             "Setting BUILD_SHARED_LIBS=OFF because shared libs are not "
-            "supported when targeting wasm (enable PXR_BUILD_PYODIDE for "
-            "Python bindings)")
+            "supported on the Emscripten MAIN_MODULE embed path "
+            "(enable PXR_BUILD_PYODIDE for shared SIDE_MODULE Python wheels)")
         set(BUILD_SHARED_LIBS "OFF")
     endif()
+elseif (${PXR_BUILD_PYODIDE})
+    message(FATAL_ERROR
+        "PXR_BUILD_PYODIDE requires an Emscripten toolchain "
+        "(configure with emcmake / the Pyodide xbuildenv)")
 endif()
 
 if (PXR_BUILD_APPLE_FRAMEWORK)
