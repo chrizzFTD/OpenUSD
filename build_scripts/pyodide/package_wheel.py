@@ -31,6 +31,7 @@ import re
 import shutil
 import subprocess
 import sys
+import zipfile
 
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
@@ -305,6 +306,38 @@ def stage_wheel(
     return inst / "lib", stage_dir
 
 
+def _verify_repaired_wheel(wheel: pathlib.Path) -> None:
+    """Require vendored libusd_ms.so and a dylink RUNTIME_PATH rewrite.
+
+    auditwheel-emscripten's repair step can succeed and still exit non-zero
+    during its post-repair ``show`` pass (AssertionError in
+    parse_dylink_section). A written zip alone is not enough — check the
+    product: ``.libs/libusd_ms.so`` must be present and at least one
+    extension must carry the ``$ORIGIN`` / ``.libs`` RUNTIME_PATH rewrite.
+    """
+    with zipfile.ZipFile(wheel) as zf:
+        names = zf.namelist()
+        libs = [n for n in names if n.endswith(".libs/libusd_ms.so")]
+        if not libs:
+            raise RuntimeError(
+                f"{wheel.name}: auditwheel did not vendor .libs/libusd_ms.so"
+            )
+        extensions = [n for n in names if n.endswith(".so") and "/_" in n]
+        if not extensions:
+            raise RuntimeError(f"{wheel.name}: no pxr _*.so extensions found")
+        rewritten = False
+        for name in extensions:
+            data = zf.read(name)
+            if b"ORIGIN" in data and b".libs" in data:
+                rewritten = True
+                break
+        if not rewritten:
+            raise RuntimeError(
+                f"{wheel.name}: no extension has $ORIGIN/.libs RUNTIME_PATH "
+                "(dylink rewrite missing)"
+            )
+
+
 def build_and_repair(
     *, stage_dir: pathlib.Path, libdir: pathlib.Path, output_dir: pathlib.Path
 ) -> pathlib.Path:
@@ -323,20 +356,32 @@ def build_and_repair(
     # auditwheel repair vendors libusd_ms.so into .libs/ and writes the
     # $ORIGIN-relative RUNTIME_PATH into every _*.so dylink.0 section.
     # --no-mangle keeps the unhashed libusd_ms.so filename (0.39.1+ otherwise
-    # appends a content hash). Fail hard on non-zero — a written file is not
-    # proof the dylink rewrite succeeded.
-    run(
-        [
-            "pyodide", "auditwheel", "repair",
-            "--no-mangle",
-            "--libdir", str(libdir),
-            str(unrepaired),
-            "--output-dir", str(output_dir),
-        ]
-    )
+    # appends a content hash).
+    #
+    # auditwheel-emscripten 0.3.x may exit non-zero after a successful repair
+    # while dumping the wheel (parse_dylink_section AssertionError). Treat
+    # exit status as advisory and fail hard only if the repaired product
+    # fails verification below.
+    cmd = [
+        "pyodide", "auditwheel", "repair",
+        "--no-mangle",
+        "--libdir", str(libdir),
+        str(unrepaired),
+        "--output-dir", str(output_dir),
+    ]
+    print("+", " ".join(cmd), flush=True)
+    result = subprocess.run(cmd)
     if not repaired.is_file():
         raise RuntimeError(
             f"pyodide auditwheel repair produced no wheel at {repaired}"
+            + (f" (exit {result.returncode})" if result.returncode else "")
+        )
+    _verify_repaired_wheel(repaired)
+    if result.returncode:
+        print(
+            f"WARNING: auditwheel exited {result.returncode} after writing a "
+            f"verified wheel at {repaired} (known post-repair show failure)",
+            flush=True,
         )
     return repaired
 
