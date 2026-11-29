@@ -13,28 +13,22 @@
 <body>
   <h1>OpenUSD Python (Pyodide 314)</h1>
   <p>
-    <a href="https://pypi.org/project/grill-usd-core/"><code>grill-usd-core</code></a>
-    (the unofficial wasm build of the <code>usd-core</code> module set; shared
-    <code>libusd_ms.so</code> side module) running under
+    Local <code>grill-usd-core</code> 26.11 wheel (shared
+    <code>libusd_ms.so</code> side module) under
     <a href="https://github.com/chrizzFTD/pyrepl-web/tree/grill">pyrepl-web grill</a>
-    (Pyodide 314), micropip-installed from PyPI.
+    (Pyodide 314). Copy the built wheel into this directory before serving —
+    see <code>README.md</code>.
   </p>
 
   <!--
-    `packages` is micropip-installed and awaited BEFORE the REPL/replay starts
-    (unlike a `src` script, which pyrepl exec's synchronously and cannot await
-    an install). `src` then runs a silent startup import, and `replay-src`
-    types the guided demo into the REPL.
-
-    "grill-usd-core" resolves the pyemscripten_2026_0_wasm32 wheel from PyPI.
-    For offline development against a locally built wheel, copy it into this
-    directory and use the local path instead, e.g.:
-      packages="./grill_usd_core-26.11-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+    `packages` is micropip-installed and awaited BEFORE the REPL/replay starts.
+    Default is the local 26.11 wheel (publish of 26.11 is deferred). After
+    publishing, you may switch to packages="grill-usd-core" for PyPI.
   -->
   <py-repl
     theme="catppuccin-mocha"
     repl-title="USD Python (Pyodide 314)"
-    packages="grill-usd-core"
+    packages="./grill_usd_core-26.11-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
     src="./bootstrap.py"
     replay-src="./usd_demo.py"
     no-buttons

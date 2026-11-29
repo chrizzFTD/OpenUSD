@@ -32,14 +32,12 @@ def make_handler(pyrepl_dist: pathlib.Path):
             clean = path.split("?", 1)[0].split("#", 1)[0]
             if clean.startswith("/pyrepl/"):
                 rel = clean[len("/pyrepl/"):].lstrip("/")
-                return str(pyrepl_dist / rel)
+                candidate = (pyrepl_dist / rel).resolve()
+                root = pyrepl_dist.resolve()
+                if root != candidate and root not in candidate.parents:
+                    return str(root / ".")  # refuse path escape; 404 via list_dir
+                return str(candidate)
             return super().translate_path(path)
-
-        def end_headers(self):
-            self.send_header("Access-Control-Allow-Origin", "*")
-            self.send_header("Cross-Origin-Opener-Policy", "same-origin")
-            self.send_header("Cross-Origin-Embedder-Policy", "require-corp")
-            super().end_headers()
 
     return Handler
 
