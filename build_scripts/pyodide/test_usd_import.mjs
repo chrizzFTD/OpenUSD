@@ -5,7 +5,7 @@
  * Usage (from repo root, after package_wheel.py):
  *   node build_scripts/pyodide/test_usd_import.mjs dist/pyodide/grill_usd_core-*.whl
  *
- * Or against a published package (PR-C; e.g. the TestPyPI/PyPI validation):
+ * Or against a published package (e.g. the TestPyPI/PyPI validation):
  *   node build_scripts/pyodide/test_usd_import.mjs grill-usd-core
  *   node build_scripts/pyodide/test_usd_import.mjs grill-usd-core \
  *       https://test.pypi.org/simple
@@ -13,7 +13,8 @@
  * Set TF_DEBUG=PLUG_INFO_SEARCH in the environment to trace plugin discovery.
  *
  * Exercises:
- *   - the shared libusd_ms.so side module loading via RPATH,
+ *   - the shared libusd_ms.so side module loading via the extensions'
+ *     dylink.0 RUNTIME_PATH,
  *   - runtime plugin discovery (Sdf usda/usdc file formats + Ar resolver),
  *   - cross-module Boost.Python type flow (Sdf.Path / Gf into UsdGeom),
  *   - authoring + .usda serialization round-trip.

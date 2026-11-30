@@ -19,7 +19,7 @@ directory (not PyPI `26.8`).
 2. **Build + package the 26.11 wheel** and copy it here:
 
    ```bash
-   pip install 'pyodide-build==0.39.4' jinja2 wheel twine
+   pip install 'pyodide-build==0.39.4' jinja2 wheel setuptools twine
    pyodide xbuildenv install 314.0.2 --force && pyodide xbuildenv use 314.0.2
    pyodide xbuildenv install-emscripten
    python build_scripts/pyodide/build_spike.py --build-target install \

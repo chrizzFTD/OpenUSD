@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Package the usd-core Pyodide 314 wheel (PR-B), published as grill-usd-core (PR-C).
+"""Package the usd-core Pyodide 314 wheel, published as grill-usd-core.
 
 Consumes a USD install tree produced by ``build_spike.py --build-target install``
 (cross-built for Emscripten / Pyodide 314) and produces a
@@ -31,40 +31,27 @@ import re
 import shutil
 import subprocess
 import sys
-import zipfile
+
+from auditwheel_emscripten.module import patch_runtime_path
 
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
 REPO_ROOT = SCRIPT_DIR.parent.parent
 
 # Bootstrap appended to the installed top-level pxr/__init__.py so Plug finds the
-# vendored plugin registry.
-#
-# Unlike a native install, Pyodide eagerly loads every extension .so (and thus
-# libusd_ms.so) at *wheel-install* time, before `import pxr` ever runs. Plug's
-# ARCH_CONSTRUCTOR (Plug_InitConfig) therefore builds its search path from
-# PXR_PLUGINPATH_NAME during install, when this module has not executed yet, so
-# merely setting the env var here is too late. Instead we actively register the
-# vendored pluginfo directory at import time via Plug.Registry().RegisterPlugins,
-# which augments the already-initialized registry. We still set the env var as a
-# belt-and-braces fallback for any later re-read.
+# vendored plugin registry. Pyodide loads every extension .so (and thus
+# libusd_ms.so) at wheel-install time, before this module runs, so Plug's search
+# path is already fixed and PXR_PLUGINPATH_NAME would be read too late; register
+# pxr/pluginfo/ with the live registry instead.
 PLUGIN_PATH_BOOTSTRAP = '''
 
 # --- Pyodide: register the vendored plugin registry ------------------------
 import os as _os
-_pluginfo = _os.path.join(_os.path.dirname(_os.path.realpath(__file__)), "pluginfo")
-if _os.path.isdir(_pluginfo):
-    _existing = _os.environ.get("PXR_PLUGINPATH_NAME", "")
-    _os.environ["PXR_PLUGINPATH_NAME"] = (
-        _pluginfo + (_os.pathsep + _existing if _existing else "")
-    )
-    # Extension .so are eagerly loaded at wheel-install time, so Plug's
-    # search path was already built without the env var above; actively
-    # register the vendored pluginfo with the live registry.
-    from pxr import Plug as _Plug
-    _Plug.Registry().RegisterPlugins(_pluginfo)
-    del _Plug, _existing
-del _os, _pluginfo
+from pxr import Plug as _Plug
+_Plug.Registry().RegisterPlugins(
+    _os.path.join(_os.path.dirname(_os.path.realpath(__file__)), "pluginfo")
+)
+del _os, _Plug
 # --------------------------------------------------------------------------
 '''
 
@@ -175,14 +162,12 @@ def find_wasm_opt() -> pathlib.Path | None:
 def wasm_opt_monolith(
     monolith: pathlib.Path, out_dir: pathlib.Path, wasm_opt: pathlib.Path
 ) -> pathlib.Path:
-    """Post-link size pass over libusd_ms.so (PR-C size hardening).
+    """Post-link size pass over libusd_ms.so.
 
     Runs wasm-opt -Oz + strip passes on a *copy* of the monolith (the inst/
-    tree stays pristine) and returns the directory to use as the auditwheel
-    --libdir. Binaryen preserves the dylink.0 section (mem info + exports)
-    that Pyodide's loader needs; the thin _*.so extensions are left untouched
-    so auditwheel's RUNTIME_PATH rewrite is unaffected. Any behavior change
-    is gated by the Node + pyodide venv smoke tests.
+    tree stays pristine) and returns the optimized file. Binaryen preserves
+    the dylink.0 section that Pyodide's loader needs; behavior changes are
+    gated by the Node + pyodide venv smoke tests.
     """
     out_dir.mkdir(parents=True, exist_ok=True)
     optimized = out_dir / monolith.name
@@ -198,16 +183,7 @@ def wasm_opt_monolith(
         f"wasm-opt {monolith.name}: {before:,} -> {after:,} bytes "
         f"({100.0 * (before - after) / before:.1f}% smaller)"
     )
-    return out_dir
-
-
-def ensure_wheel_cli() -> None:
-    """auditwheel-emscripten invokes the ``wheel`` CLI."""
-    wheel_shim = pathlib.Path.home() / ".local" / "bin" / "wheel"
-    if not wheel_shim.is_file():
-        wheel_shim.parent.mkdir(parents=True, exist_ok=True)
-        wheel_shim.write_text('#!/bin/sh\nexec python3 -m wheel "$@"\n')
-        wheel_shim.chmod(0o755)
+    return optimized
 
 
 def detect_version(
@@ -303,87 +279,41 @@ def stage_wheel(
         .replace("@VERSION@", version)
     )
 
-    return inst / "lib", stage_dir
+    return monolith, stage_dir
 
 
-def _verify_repaired_wheel(wheel: pathlib.Path) -> None:
-    """Require vendored libusd_ms.so and a dylink RUNTIME_PATH rewrite.
-
-    auditwheel-emscripten's repair step can succeed and still exit non-zero
-    during its post-repair ``show`` pass (AssertionError in
-    parse_dylink_section). A written zip alone is not enough — check the
-    product: ``.libs/libusd_ms.so`` must be present and at least one
-    extension must carry the ``$ORIGIN`` / ``.libs`` RUNTIME_PATH rewrite.
-    """
-    with zipfile.ZipFile(wheel) as zf:
-        names = zf.namelist()
-        libs = [n for n in names if n.endswith(".libs/libusd_ms.so")]
-        if not libs:
-            raise RuntimeError(
-                f"{wheel.name}: auditwheel did not vendor .libs/libusd_ms.so"
-            )
-        extensions = [n for n in names if n.endswith(".so") and "/_" in n]
-        if not extensions:
-            raise RuntimeError(f"{wheel.name}: no pxr _*.so extensions found")
-        rewritten = False
-        for name in extensions:
-            data = zf.read(name)
-            if b"ORIGIN" in data and b".libs" in data:
-                rewritten = True
-                break
-        if not rewritten:
-            raise RuntimeError(
-                f"{wheel.name}: no extension has $ORIGIN/.libs RUNTIME_PATH "
-                "(dylink rewrite missing)"
-            )
-
-
-def build_and_repair(
-    *, stage_dir: pathlib.Path, libdir: pathlib.Path, output_dir: pathlib.Path
+def build_and_vendor(
+    *, stage_dir: pathlib.Path, monolith: pathlib.Path, output_dir: pathlib.Path
 ) -> pathlib.Path:
-    ensure_wheel_cli()
+    """Build the wheel and vendor libusd_ms.so into ``<dist>.libs/``.
+
+    Each pxr ``*.so`` extension NEEDs libusd_ms.so, which Pyodide's loader finds
+    through the extension's dylink.0 RUNTIME_PATH, so only the extensions get
+    an ``$ORIGIN``-relative RUNTIME_PATH. libusd_ms.so has no NEEDED entries
+    and is vendored byte-for-byte: re-encoding its dylink.0 section with
+    auditwheel-emscripten (as ``pyodide auditwheel repair`` does, through
+    0.3.0) corrupts the IMPORT_INFO subsection (the entry count is written as
+    the number of import modules).
+    """
     run([sys.executable, "setup.py", "bdist_wheel"], cwd=stage_dir)
     wheels = list((stage_dir / "dist").glob("*.whl"))
-    if not wheels:
-        raise RuntimeError("bdist_wheel produced no output")
-    unrepaired = wheels[0]
+    if len(wheels) != 1:
+        raise RuntimeError(f"expected one bdist_wheel output, got {wheels}")
+    wheel = wheels[0]
+
+    unpack_root = stage_dir / "unpacked"
+    run([sys.executable, "-m", "wheel", "unpack", wheel, "--dest", unpack_root])
+    (unpacked,) = unpack_root.iterdir()
+
+    libs_dir = unpacked / (wheel.name.split("-")[0] + ".libs")
+    libs_dir.mkdir()
+    shutil.copy2(monolith, libs_dir / "libusd_ms.so")
+    for extension in (unpacked / "pxr").glob("**/*.so"):
+        extension.write_bytes(patch_runtime_path(extension, libs_dir))
 
     output_dir.mkdir(parents=True, exist_ok=True)
-    repaired = output_dir / unrepaired.name
-    if repaired.exists():
-        repaired.unlink()
-
-    # auditwheel repair vendors libusd_ms.so into .libs/ and writes the
-    # $ORIGIN-relative RUNTIME_PATH into every _*.so dylink.0 section.
-    # --no-mangle keeps the unhashed libusd_ms.so filename (0.39.1+ otherwise
-    # appends a content hash).
-    #
-    # auditwheel-emscripten 0.3.x may exit non-zero after a successful repair
-    # while dumping the wheel (parse_dylink_section AssertionError). Treat
-    # exit status as advisory and fail hard only if the repaired product
-    # fails verification below.
-    cmd = [
-        "pyodide", "auditwheel", "repair",
-        "--no-mangle",
-        "--libdir", str(libdir),
-        str(unrepaired),
-        "--output-dir", str(output_dir),
-    ]
-    print("+", " ".join(cmd), flush=True)
-    result = subprocess.run(cmd)
-    if not repaired.is_file():
-        raise RuntimeError(
-            f"pyodide auditwheel repair produced no wheel at {repaired}"
-            + (f" (exit {result.returncode})" if result.returncode else "")
-        )
-    _verify_repaired_wheel(repaired)
-    if result.returncode:
-        print(
-            f"WARNING: auditwheel exited {result.returncode} after writing a "
-            f"verified wheel at {repaired} (known post-repair show failure)",
-            flush=True,
-        )
-    return repaired
+    run([sys.executable, "-m", "wheel", "pack", unpacked, "--dest-dir", output_dir])
+    return output_dir / wheel.name
 
 
 def twine_check(wheel: pathlib.Path) -> None:
@@ -418,7 +348,7 @@ def main() -> None:
         "--output-dir",
         type=pathlib.Path,
         default=REPO_ROOT / "dist" / "pyodide",
-        help="directory for repaired wheel output",
+        help="directory for the wheel output",
     )
     parser.add_argument(
         "--version",
@@ -458,7 +388,7 @@ def main() -> None:
     version = detect_version(inst, args.version, args.post)
     stage_dir = args.stage_dir or (args.build_root / "wheel-stage")
 
-    libdir, stage_dir = stage_wheel(
+    monolith, stage_dir = stage_wheel(
         inst=inst, stage_dir=stage_dir, version=version, dist_name=args.dist_name
     )
     if not args.no_wasm_opt:
@@ -470,15 +400,13 @@ def main() -> None:
                 file=sys.stderr,
             )
             sys.exit(1)
-        libdir = wasm_opt_monolith(
-            libdir / "libusd_ms.so", stage_dir / "libs-opt", wasm_opt
-        )
-    wheel = build_and_repair(
-        stage_dir=stage_dir, libdir=libdir, output_dir=args.output_dir
+        monolith = wasm_opt_monolith(monolith, stage_dir / "libs-opt", wasm_opt)
+    wheel = build_and_vendor(
+        stage_dir=stage_dir, monolith=monolith, output_dir=args.output_dir
     )
     if not args.skip_twine_check:
         twine_check(wheel)
-    print(f"\nRepaired {args.dist_name} wheel: {wheel} "
+    print(f"\nBuilt {args.dist_name} wheel: {wheel} "
           f"({wheel.stat().st_size:,} bytes)")
 
 

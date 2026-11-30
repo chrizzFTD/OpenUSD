@@ -35,7 +35,7 @@ grill_usd_core-*.whl
 ## Build / test / publish
 
 ```bash
-pip install 'pyodide-build==0.39.4' jinja2 wheel twine
+pip install 'pyodide-build==0.39.4' jinja2 wheel setuptools twine
 pyodide xbuildenv install 314.0.2 --force && pyodide xbuildenv use 314.0.2
 pyodide xbuildenv install-emscripten
 

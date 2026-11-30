@@ -1306,10 +1306,9 @@ function(pxr_toplevel_prologue)
             # Our monolithic library.
             # Under Pyodide we ship the C++ core once as a shared side module
             # (libusd_ms.so, -sSIDE_MODULE=1) vendored into the wheel's .libs/,
-            # with thin _*.so extensions dynamically linking against it. This
-            # replaces PR-A's per-module static WHOLE_ARCHIVE monolith, which
-            # would duplicate the whole codebase ~30x, and gives every module
-            # one shared Boost.Python / TfType registry.
+            # with thin _*.so extensions dynamically linking against it, so
+            # every module shares one Boost.Python / TfType registry instead
+            # of each statically embedding the whole codebase.
             if(BUILD_SHARED_LIBS)
                 set(libType SHARED)
                 set(libName "usd_ms")
@@ -1402,7 +1401,7 @@ function(pxr_toplevel_epilogue)
             target_compile_definitions(${lib} PRIVATE ${exports})
         endforeach()
 
-            if(BUILD_SHARED_LIBS)
+        if(BUILD_SHARED_LIBS)
             # Shared monolith (native usd_ms, or the Pyodide libusd_ms.so side
             # module). Linking the OBJECT libraries pulls all their objects into
             # the shared library (so TF_REGISTRY_FUNCTION / moduleDeps static
@@ -1417,13 +1416,9 @@ function(pxr_toplevel_epilogue)
             )
 
             # Native install RPATHs do not apply to an Emscripten side module.
-            # Under Pyodide, the extension _*.so declare libusd_ms.so as a
-            # NEEDED dependency; pyodide's loader resolves it at load time by
-            # searching LD_LIBRARY_PATH (its DSO dir + site-packages), not via
-            # an ELF-style RPATH. (pyodide auditwheel repair does write a
-            # $ORIGIN RUNTIME_PATH into dylink.0, but this Emscripten 5.0.3
-            # loader does not consult it; discovery works through the search
-            # path instead.)
+            # Under Pyodide, the extension _*.so declare libusd_ms.so as NEEDED
+            # and the loader finds it through the $ORIGIN-relative dylink.0
+            # RUNTIME_PATH that package_wheel.py writes into each extension.
             if(NOT (EMSCRIPTEN AND PXR_BUILD_PYODIDE))
                 _pxr_init_rpath(rpath "${libInstallPrefix}")
                 _pxr_add_rpath(rpath "${CMAKE_INSTALL_PREFIX}/${PXR_INSTALL_SUBDIR}/lib")
