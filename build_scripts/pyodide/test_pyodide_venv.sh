@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# PR-C smoke test: pip-install the grill-usd-core wheel into a `pyodide venv`
+# Smoke test: pip-install the grill-usd-core wheel into a `pyodide venv`
 # and author + serialize a stage (PEP 783 native install path, no browser).
 #
 # This validates the published metadata + install path natively (pip resolves

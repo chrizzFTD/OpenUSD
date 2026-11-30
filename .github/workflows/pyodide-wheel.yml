@@ -58,9 +58,9 @@ jobs:
       - name: Install host dependencies
         # Pin pyodide-build with the xbuildenv: floating >=0.36 drifts against
         # 314.0.2 metadata / pyodide-lock. 0.39.4 parses the 314.0.2 lockfile
-        # (pyodide-lock 0.2.x); packager passes --no-mangle for stable
-        # libusd_ms.so names (hash mangling landed in 0.39.1).
-        run: pip install 'pyodide-build==0.39.4' jinja2 wheel twine
+        # (pyodide-lock 0.2.x). setuptools is needed by package_wheel.py's
+        # `setup.py bdist_wheel` (Python 3.14 environments do not ship it).
+        run: pip install 'pyodide-build==0.39.4' jinja2 wheel setuptools twine
 
       # The xbuildenv (Python 3.14.2 cross env) + Emscripten SDK 5.0.3 are the
       # heavyweight downloads; cache them keyed on the pinned version. A drift
@@ -113,11 +113,6 @@ jobs:
             --dist-name grill-usd-core \
             --output-dir dist/pyodide "${EXTRA_ARGS[@]}"
           ls -l dist/pyodide/
-
-      # package_wheel.py already ran twine check --strict; keep an explicit
-      # gate so a packaging change cannot silently drop it.
-      - name: twine check
-        run: twine check --strict dist/pyodide/*.whl
 
       - name: Set up Node
         uses: actions/setup-node@v4

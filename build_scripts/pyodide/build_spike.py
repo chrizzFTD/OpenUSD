@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 #
-# Phase 0 spike: build OpenUSD Tf Python bindings for Pyodide 314.
+# Build OpenUSD's usd-core Python bindings for Pyodide 314.
 #
 # Uses the pyodide-build cross environment (Python 3.14.2 / Emscripten 5.0.3)
 # rather than the OpenUSD wasm CI toolchain (Emscripten 5.0.7, no Python).
@@ -11,8 +11,8 @@
 #   pyodide xbuildenv use 314.0.2
 #
 # Usage:
-#   python build_scripts/pyodide/build_spike.py --inst /tmp/usd-pyodide-spike
-#   python build_scripts/pyodide/build_spike.py --inst /tmp/usd-pyodide-spike --build-target _tf
+#   python build_scripts/pyodide/build_spike.py --build-target install
+#   python build_scripts/pyodide/build_spike.py --build-target _tf   # quick single-module check
 #
 from __future__ import annotations
 
@@ -172,13 +172,14 @@ def configure_usd(
 
     dummy_libpython = touch_dummy_libpython(python_include)
 
-    cxx_flags = "-fwasm-exceptions -sSUPPORT_LONGJMP=wasm -sUSE_PTHREADS=0"
+    # The Pyodide compile/link flags (-fwasm-exceptions, no pthreads, ...) and
+    # the shared monolithic layout come from PXR_BUILD_PYODIDE in CMake.
     cmake_args = [
         "emcmake", "cmake",
         f"-DCMAKE_TOOLCHAIN_FILE={toolchain}",
         f"-DCMAKE_INSTALL_PREFIX={install_dir}",
         f"-DCMAKE_BUILD_TYPE={build_type}",
-        # Size measurements (PR-C): counter-intuitively, a MinSizeRel/-Oz
+        # Size measurements: counter-intuitively, a MinSizeRel/-Oz
         # compile yields a *larger* libusd_ms.so than -O3 for this codebase
         # (34.4 MB vs 30.0 MB) — -O3's aggressive inlining + GVN removes more
         # code than -Oz's size heuristics save. Release stays the default;
@@ -198,14 +199,6 @@ def configure_usd(
         "-DPXR_BUILD_PYODIDE=ON",
         "-DPXR_ENABLE_PYTHON_SUPPORT=ON",
         "-DPXR_PY_UNDEFINED_DYNAMIC_LOOKUP=ON",
-        "-DPXR_BUILD_MONOLITHIC=ON",
-        "-DBUILD_SHARED_LIBS=ON",
-        # Compile-time fallback plugin search path (see PR-B-PLAN.md §7.3). The
-        # runtime primary mechanism is PXR_PLUGINPATH_NAME set in the top-level
-        # pxr/__init__.py; this bakes an install-relative fallback pointing at
-        # the vendored pxr/pluginfo/ so Plug can still find plugInfo if the env
-        # var path is ever wrong.
-        "-DPXR_INSTALL_LOCATION=../pxr/pluginfo",
         "-DPXR_BUILD_IMAGING=OFF",
         "-DPXR_BUILD_USD_TOOLS=OFF",
         "-DPXR_BUILD_TESTS=OFF",
@@ -218,9 +211,7 @@ def configure_usd(
         f"-DTBB_INCLUDE_DIRS={tbb_dir}/include",
         f"-DTBB_tbb_LIBRARY_RELEASE={tbb_dir}/lib/libtbb.a",
         f"-DTBB_tbb_LIBRARY_DEBUG={tbb_dir}/lib/libtbb.a",
-        f"-DCMAKE_CXX_FLAGS={cxx_flags}",
-        f"-DCMAKE_C_FLAGS={cxx_flags}",
-        f"-DCMAKE_EXE_LINKER_FLAGS=",
+        "-DCMAKE_EXE_LINKER_FLAGS=",
         f"-S{REPO_ROOT}",
         f"-B{build_dir}",
     ]

@@ -17,6 +17,7 @@ from __future__ import annotations
 import argparse
 import http.server
 import pathlib
+import urllib.parse
 
 
 DEMO_DIR = pathlib.Path(__file__).resolve().parent
@@ -31,7 +32,7 @@ def make_handler(pyrepl_dist: pathlib.Path):
             # Route /pyrepl/* to the pyrepl-web dist directory.
             clean = path.split("?", 1)[0].split("#", 1)[0]
             if clean.startswith("/pyrepl/"):
-                rel = clean[len("/pyrepl/"):].lstrip("/")
+                rel = urllib.parse.unquote(clean[len("/pyrepl/"):]).lstrip("/")
                 candidate = (pyrepl_dist / rel).resolve()
                 root = pyrepl_dist.resolve()
                 if root != candidate and root not in candidate.parents:
