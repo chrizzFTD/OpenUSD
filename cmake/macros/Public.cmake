@@ -456,7 +456,7 @@ macro(pxr_static_library NAME)
 endmacro(pxr_static_library)
 
 macro(pxr_plugin NAME)
-    if(EMSCRIPTEN)
+    if(EMSCRIPTEN AND NOT PXR_BUILD_PYODIDE)
         # Dynamic linking is not supported yet in the usd build toolchain
         message(STATUS "Building ${NAME} plugin as static library for emscripten support")
         pxr_library(${NAME} TYPE "STATIC" ${ARGN})
