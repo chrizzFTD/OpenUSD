@@ -27,7 +27,7 @@ echo "Installing ${WHEEL}"
 
 echo "Running author + serialize round-trip"
 "${VENV}/bin/python" - <<'EOF'
-from pxr import Usd, UsdGeom, Sdf, Gf
+from pxr import Usd, UsdGeom, Sdf, Sdr, Gf
 
 stage = Usd.Stage.CreateInMemory()
 world = UsdGeom.Xform.Define(stage, "/World")
@@ -46,6 +46,11 @@ assert layer.ImportFromString(usda), "ImportFromString failed"
 reloaded = Usd.Stage.Open(layer)
 assert reloaded.GetPrimAtPath("/World/Cube"), "round-trip prim missing"
 
+# Sdr discovery: usdShaders' discovery plugin must be linked into libusd_ms.so.
+assert Sdr.Registry().GetShaderNodeByIdentifier("UsdPreviewSurface"), \
+    "UsdPreviewSurface not discovered (usdShaders plugin missing)"
+
 print("pyodide venv: from pxr import Usd, UsdGeom, Sdf, Gf -> OK")
 print("pyodide venv: authored + serialized stage round-trip -> OK")
+print("pyodide venv: Sdr discovered UsdPreviewSurface -> OK")
 EOF

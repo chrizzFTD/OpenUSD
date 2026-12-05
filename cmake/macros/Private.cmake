@@ -880,9 +880,8 @@ function(_pxr_target_link_libraries NAME)
         if(internal)
             if(BUILD_SHARED_LIBS)
                 # Link against the shared monolith (native usd_ms, or the
-                # Pyodide libusd_ms.so side module). Undefined USD symbols are
-                # resolved at load time from the shared library; for Pyodide
-                # PXR_PY_UNDEFINED_DYNAMIC_LOOKUP permits them at link time.
+                # Pyodide libusd_ms.so side module, whose symbols the loader
+                # resolves when the extension declares it NEEDED).
                 set(internal usd_m)
             else()
                 # If linking against the static monolithic library
@@ -1079,7 +1078,7 @@ function(_pxr_python_module NAME)
 
     # Pyodide extension modules are Emscripten side modules. Export the
     # module init symbol for SIDE_MODULE=2 dynamic loading by CPython.
-    if(EMSCRIPTEN AND PXR_BUILD_PYODIDE)
+    if(PXR_BUILD_PYODIDE)
         target_link_options(${LIBRARY_NAME} PRIVATE
             "SHELL:-sSIDE_MODULE=2"
             "SHELL:-sEXPORTED_FUNCTIONS=['_PyInit_${LIBRARY_NAME}']"

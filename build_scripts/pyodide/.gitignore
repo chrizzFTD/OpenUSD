@@ -3,3 +3,4 @@
 # are tracked); never commit it (it vendors multi-MB pyodide wasm binaries).
 /node_modules/
 default.profraw
+__pycache__/

@@ -32,7 +32,7 @@ import shutil
 import subprocess
 import sys
 
-from auditwheel_emscripten.module import patch_runtime_path
+from auditwheel_emscripten.module import parse_dylink_section, patch_runtime_path
 
 
 SCRIPT_DIR = pathlib.Path(__file__).resolve().parent
@@ -282,6 +282,24 @@ def stage_wheel(
     return monolith, stage_dir
 
 
+def check_dylink_reencodable(module: pathlib.Path) -> None:
+    """Refuse modules that auditwheel-emscripten's dylink.0 encoder corrupts.
+
+    ``patch_runtime_path`` re-encodes the whole dylink.0 section and writes the
+    IMPORT_INFO entry count as the number of import *modules*, so any module
+    with more IMPORT_INFO entries than modules (libusd_ms.so has 7 in "env")
+    would be silently corrupted. Today's extensions are safe; fail loudly if
+    that changes instead of shipping a broken wheel.
+    """
+    import_info = parse_dylink_section(module).import_info
+    entries = sum(len(fields) for fields in import_info.values())
+    if entries != len(import_info):
+        raise RuntimeError(
+            f"{module.name}: dylink.0 IMPORT_INFO has {entries} entries across "
+            f"{len(import_info)} modules; patch_runtime_path would corrupt it"
+        )
+
+
 def build_and_vendor(
     *, stage_dir: pathlib.Path, monolith: pathlib.Path, output_dir: pathlib.Path
 ) -> pathlib.Path:
@@ -309,6 +327,7 @@ def build_and_vendor(
     libs_dir.mkdir()
     shutil.copy2(monolith, libs_dir / "libusd_ms.so")
     for extension in (unpacked / "pxr").glob("**/*.so"):
+        check_dylink_reencodable(extension)
         extension.write_bytes(patch_runtime_path(extension, libs_dir))
 
     output_dir.mkdir(parents=True, exist_ok=True)
