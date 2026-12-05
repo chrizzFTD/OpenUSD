@@ -1328,7 +1328,7 @@ function(pxr_toplevel_prologue)
                     IMPORT_PREFIX "${libPrefix}"
                     OUTPUT_NAME ${libName}
             )
-            if(EMSCRIPTEN AND PXR_BUILD_PYODIDE AND BUILD_SHARED_LIBS AND libType STREQUAL "SHARED")
+            if(PXR_BUILD_PYODIDE)
                 # Monolithic C++ library shipped as a vendored SIDE_MODULE.
                 target_link_options(usd_m PRIVATE "SHELL:-sSIDE_MODULE=1")
             endif()
@@ -1419,7 +1419,7 @@ function(pxr_toplevel_epilogue)
             # Under Pyodide, the extension _*.so declare libusd_ms.so as NEEDED
             # and the loader finds it through the $ORIGIN-relative dylink.0
             # RUNTIME_PATH that package_wheel.py writes into each extension.
-            if(NOT (EMSCRIPTEN AND PXR_BUILD_PYODIDE))
+            if(NOT PXR_BUILD_PYODIDE)
                 _pxr_init_rpath(rpath "${libInstallPrefix}")
                 _pxr_add_rpath(rpath "${CMAKE_INSTALL_PREFIX}/${PXR_INSTALL_SUBDIR}/lib")
                 _pxr_add_rpath(rpath "${CMAKE_INSTALL_PREFIX}/lib")

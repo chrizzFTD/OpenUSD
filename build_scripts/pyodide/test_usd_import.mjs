@@ -16,6 +16,7 @@
  *   - the shared libusd_ms.so side module loading via the extensions'
  *     dylink.0 RUNTIME_PATH,
  *   - runtime plugin discovery (Sdf usda/usdc file formats + Ar resolver),
+ *   - Sdr shader discovery (usdShaders plugin in the monolith),
  *   - cross-module Boost.Python type flow (Sdf.Path / Gf into UsdGeom),
  *   - authoring + .usda serialization round-trip.
  */
@@ -43,7 +44,7 @@ function serveWheel(wheelPath) {
 }
 
 const TEST_SNIPPET = `
-from pxr import Usd, UsdGeom, Sdf, Gf
+from pxr import Usd, UsdGeom, Sdf, Sdr, Gf
 
 # Gate: shared side module + plugin registry (no TF_FATAL_ERROR here).
 anon = Sdf.Layer.CreateAnonymous()
@@ -68,6 +69,10 @@ layer = Sdf.Layer.CreateAnonymous(".usda")
 assert layer.ImportFromString(usda), "ImportFromString failed"
 reloaded = Usd.Stage.Open(layer)
 assert reloaded.GetPrimAtPath("/World/Cube"), "round-trip prim missing"
+
+# Sdr discovery: usdShaders' discovery plugin must be linked into libusd_ms.so.
+assert Sdr.Registry().GetShaderNodeByIdentifier("UsdPreviewSurface"), \\
+    "UsdPreviewSurface not discovered (usdShaders plugin missing)"
 
 usda
 `;
@@ -107,7 +112,8 @@ await micropip.install("${installTarget}"${indexKwarg})
 
   const usda = await pyodide.runPythonAsync(TEST_SNIPPET);
   console.log("from pxr import Usd, UsdGeom, Sdf, Gf -> OK");
-  console.log("Authored + serialized stage round-trip -> OK\n");
+  console.log("Authored + serialized stage round-trip -> OK");
+  console.log("Sdr discovered UsdPreviewSurface -> OK\n");
   console.log("----- stage .usda -----");
   console.log(usda);
   console.log("-----------------------");

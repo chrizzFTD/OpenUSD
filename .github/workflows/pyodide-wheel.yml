@@ -102,12 +102,17 @@ jobs:
             --build-target install ${SKIP_ONETBB}
 
       - name: Package the grill-usd-core wheel
+        # Inputs go through env, not ${{ }} in the script, so their values
+        # are never parsed as shell.
+        env:
+          VERSION_OVERRIDE: ${{ inputs.version }}
+          POST: ${{ inputs.post }}
         run: |
           EXTRA_ARGS=()
-          if [ -n "${{ inputs.version }}" ]; then
-            EXTRA_ARGS+=(--version "${{ inputs.version }}")
-          elif [ -n "${{ inputs.post }}" ]; then
-            EXTRA_ARGS+=(--post "${{ inputs.post }}")
+          if [ -n "${VERSION_OVERRIDE}" ]; then
+            EXTRA_ARGS+=(--version "${VERSION_OVERRIDE}")
+          elif [ -n "${POST}" ]; then
+            EXTRA_ARGS+=(--post "${POST}")
           fi
           python build_scripts/pyodide/package_wheel.py \
             --dist-name grill-usd-core \

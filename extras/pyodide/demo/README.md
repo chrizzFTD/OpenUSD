@@ -52,6 +52,5 @@ cd build_scripts/pyodide && npm ci
 node test_usd_import.mjs ../../dist/pyodide/grill_usd_core-*.whl
 
 # Optional — needs host CPython 3.14
-bash build_scripts/pyodide/test_pyodide_venv.sh \
-    ../../dist/pyodide/grill_usd_core-*.whl
+bash test_pyodide_venv.sh ../../dist/pyodide/grill_usd_core-*.whl
 ```
