@@ -332,7 +332,13 @@ function(_install_resource_files NAME pluginInstallPrefix pluginToLibraryPath)
             set(installDestination ${installDestination}/${dirPath})
         endif()
 
-        if (EMSCRIPTEN)
+        # The C++ wasm-embed path (wasmFetchResolver MAIN_MODULE) consumes
+        # plugInfo from the Emscripten JS loader's virtual FS via --embed-file.
+        # Pyodide loads side modules as raw wasm through its own loader and does
+        # not honor per-module --embed-file data (and embedding would bloat
+        # libusd_ms.so), so for Pyodide we rely on the normal install(FILES ...)
+        # step below plus a runtime plugin path (see pxr/__init__.py bootstrap).
+        if (EMSCRIPTEN AND NOT PXR_BUILD_PYODIDE)
             string(REGEX REPLACE "^lib\\/" "/" emscriptenLocalPath "${resourcesPath}")
 
             set(resourceDestDir "${emscriptenLocalPath}")
@@ -873,6 +879,9 @@ function(_pxr_target_link_libraries NAME)
         # monolithic library instead.
         if(internal)
             if(BUILD_SHARED_LIBS)
+                # Link against the shared monolith (native usd_ms, or the
+                # Pyodide libusd_ms.so side module, whose symbols the loader
+                # resolves when the extension declares it NEEDED).
                 set(internal usd_m)
             else()
                 # If linking against the static monolithic library
@@ -1066,6 +1075,15 @@ function(_pxr_python_module NAME)
             MFB_ALT_PACKAGE_NAME=${PXR_PACKAGE}
             MFB_PACKAGE_MODULE=${pyModuleName}
     )
+
+    # Pyodide extension modules are Emscripten side modules. Export the
+    # module init symbol for SIDE_MODULE=2 dynamic loading by CPython.
+    if(PXR_BUILD_PYODIDE)
+        target_link_options(${LIBRARY_NAME} PRIVATE
+            "SHELL:-sSIDE_MODULE=2"
+            "SHELL:-sEXPORTED_FUNCTIONS=['_PyInit_${LIBRARY_NAME}']"
+        )
+    endif()
 
     _pxr_target_link_libraries(${LIBRARY_NAME}
         ${NAME}

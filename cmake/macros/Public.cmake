@@ -456,7 +456,7 @@ macro(pxr_static_library NAME)
 endmacro(pxr_static_library)
 
 macro(pxr_plugin NAME)
-    if(EMSCRIPTEN)
+    if(EMSCRIPTEN AND NOT PXR_BUILD_PYODIDE)
         # Dynamic linking is not supported yet in the usd build toolchain
         message(STATUS "Building ${NAME} plugin as static library for emscripten support")
         pxr_library(${NAME} TYPE "STATIC" ${ARGN})
@@ -1204,10 +1204,14 @@ function(pxr_setup_plugins)
         RENAME "plugInfo.json"
     )
 
-    # For emscripten builds, we need to ensure that the top level plugInfo.json
-    # file is included in the resulting application bundle.  When installing,
-    # we are sure to reference the installed location of this file.
-    if (EMSCRIPTEN)
+    # For the C++ wasm-embed path, ensure the top-level plugInfo.json is baked
+    # into the application bundle's virtual FS. This is PUBLIC so it propagates
+    # through linking to every dependent; under Pyodide that would embed the
+    # same /usd/plugInfo.json into libusd_ms.so AND every _*.so, and loading a
+    # second module that recreates the file aborts with EEXIST. Pyodide instead
+    # ships plugInfo as wheel package data discovered via PXR_PLUGINPATH_NAME
+    # (see the pxr/__init__.py bootstrap), so gate this to the non-Pyodide path.
+    if (EMSCRIPTEN AND NOT PXR_BUILD_PYODIDE)
         foreach(lib ${PXR_CORE_LIBS})
           target_link_options(${lib} PUBLIC
               "$<BUILD_INTERFACE:SHELL:--embed-file ${CMAKE_CURRENT_BINARY_DIR}/plugins_plugInfo.json@/usd/plugInfo.json>"
@@ -1300,6 +1304,11 @@ function(pxr_toplevel_prologue)
             )
 
             # Our monolithic library.
+            # Under Pyodide we ship the C++ core once as a shared side module
+            # (libusd_ms.so, -sSIDE_MODULE=1) vendored into the wheel's .libs/,
+            # with thin _*.so extensions dynamically linking against it, so
+            # every module shares one Boost.Python / TfType registry instead
+            # of each statically embedding the whole codebase.
             if(BUILD_SHARED_LIBS)
                 set(libType SHARED)
                 set(libName "usd_ms")
@@ -1319,6 +1328,10 @@ function(pxr_toplevel_prologue)
                     IMPORT_PREFIX "${libPrefix}"
                     OUTPUT_NAME ${libName}
             )
+            if(PXR_BUILD_PYODIDE)
+                # Monolithic C++ library shipped as a vendored SIDE_MODULE.
+                target_link_options(usd_m PRIVATE "SHELL:-sSIDE_MODULE=1")
+            endif()
             _get_install_dir("lib" libInstallPrefix)
             install(
                 TARGETS usd_m
@@ -1389,6 +1402,12 @@ function(pxr_toplevel_epilogue)
         endforeach()
 
         if(BUILD_SHARED_LIBS)
+            # Shared monolith (native usd_ms, or the Pyodide libusd_ms.so side
+            # module). Linking the OBJECT libraries pulls all their objects into
+            # the shared library (so TF_REGISTRY_FUNCTION / moduleDeps static
+            # initializers run). Under Pyodide, -sSIDE_MODULE=1 (prologue) only
+            # selects the relocatable side-module output format — it is not a
+            # WHOLE_ARCHIVE substitute.
             target_link_libraries(usd_m
                 PUBLIC
                     ${PXR_OBJECT_LIBS}
@@ -1396,10 +1415,16 @@ function(pxr_toplevel_epilogue)
                     ${PXR_THREAD_LIBS}
             )
 
-            _pxr_init_rpath(rpath "${libInstallPrefix}")
-            _pxr_add_rpath(rpath "${CMAKE_INSTALL_PREFIX}/${PXR_INSTALL_SUBDIR}/lib")
-            _pxr_add_rpath(rpath "${CMAKE_INSTALL_PREFIX}/lib")
-            _pxr_install_rpath(rpath usd_m)
+            # Native install RPATHs do not apply to an Emscripten side module.
+            # Under Pyodide, the extension _*.so declare libusd_ms.so as NEEDED
+            # and the loader finds it through the $ORIGIN-relative dylink.0
+            # RUNTIME_PATH that package_wheel.py writes into each extension.
+            if(NOT PXR_BUILD_PYODIDE)
+                _pxr_init_rpath(rpath "${libInstallPrefix}")
+                _pxr_add_rpath(rpath "${CMAKE_INSTALL_PREFIX}/${PXR_INSTALL_SUBDIR}/lib")
+                _pxr_add_rpath(rpath "${CMAKE_INSTALL_PREFIX}/lib")
+                _pxr_install_rpath(rpath usd_m)
+            endif()
         else()
             foreach(lib ${PXR_OBJECT_LIBS})
                 target_link_libraries(usd_m

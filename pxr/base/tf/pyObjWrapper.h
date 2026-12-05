@@ -36,8 +36,10 @@ PXR_NAMESPACE_OPEN_SCOPE
 class TfPyObjWrapperStub
 {
 public:
-    static constexpr std::size_t Size = 16;
-    static constexpr std::size_t Align = 8;
+    // Matches the std::shared_ptr held by TfPyObjWrapper (two pointers):
+    // 16/8 on 64-bit platforms, 8/4 on wasm32.
+    static constexpr std::size_t Size = 2 * sizeof(void*);
+    static constexpr std::size_t Align = alignof(void*);
 
 private:
     ARCH_PRAGMA_PUSH

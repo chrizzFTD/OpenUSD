@@ -3,3 +3,8 @@
 .AppleDouble
 /CMakeUserPresets.json
 
+# Pyodide cross-build outputs
+/build/
+/dist/
+default.profraw
+
