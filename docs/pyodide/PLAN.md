@@ -8,7 +8,12 @@
 
 - **Base:** upstream OpenUSD **`v26.11.1`** → wheel version **`26.11`** from `pxr.h`.
 - **Layout:** shared `libusd_ms.so` (`SIDE_MODULE=1`) + thin `_*.so` (`SIDE_MODULE=2`) + `pxr/pluginfo` + `RegisterPlugins` bootstrap; dist name `grill-usd-core`, import `pxr`.
-- **On PyPI today:** [`grill-usd-core==26.8`](https://pypi.org/project/grill-usd-core/26.8/). Publishing `26.11` is deferred until CI on this base is green.
+- **On PyPI today:** [`grill-usd-core==26.11`](https://pypi.org/project/grill-usd-core/26.11/)
+  (plus the earlier [`26.8`](https://pypi.org/project/grill-usd-core/26.8/)).
+  TestPyPI dry-run: [`26.11.dev1`](https://test.pypi.org/project/grill-usd-core/26.11.dev1/).
+  Validated live: Node micropip install from the default index, `pyodide venv`
+  pip install, author/serialize round-trip, and Sdr `UsdPreviewSurface`
+  discovery.
 - Historical A→B→C design notes were removed from this tree; this file is the source of truth.
 
 ## Architecture
@@ -62,7 +67,9 @@ CI: `.github/workflows/pyodide-wheel.yml` (`workflow_dispatch`, or tag `pyodide-
 python3 extras/pyodide/demo/server.py --pyrepl-dist ../pyrepl-web/dist
 ```
 
-After `26.11` is on PyPI, switch `packages=` back to `grill-usd-core` if desired.
+Canonical install path is now `packages="grill-usd-core"` (resolves `26.11`
+from PyPI); keep a local `packages="./grill_usd_core-26.11-….whl"` line for
+offline development.
 
 ## Constraints
 

@@ -22,13 +22,14 @@
 
   <!--
     `packages` is micropip-installed and awaited BEFORE the REPL/replay starts.
-    Default is the local 26.11 wheel (publish of 26.11 is deferred). After
-    publishing, you may switch to packages="grill-usd-core" for PyPI.
+    "grill-usd-core" resolves the pyemscripten_2026_0_wasm32 wheel from PyPI
+    (currently 26.11). For offline development against a locally built wheel:
+      packages="./grill_usd_core-26.11-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
   -->
   <py-repl
     theme="catppuccin-mocha"
     repl-title="USD Python (Pyodide 314)"
-    packages="./grill_usd_core-26.11-cp314-cp314-pyemscripten_2026_0_wasm32.whl"
+    packages="grill-usd-core"
     src="./bootstrap.py"
     replay-src="./usd_demo.py"
     no-buttons
