@@ -40,7 +40,7 @@ Garch_GLPlatformDebugWindow::Init(const char *title,
         GLX_BLUE_SIZE, 8,
         GLX_DEPTH_SIZE, 24,
         GLX_SAMPLE_BUFFERS, (nSamples > 1 ? 1 : 0),
-        GLX_SAMPLES, nSamples,
+        GLX_SAMPLES, (nSamples > 1 ? nSamples : 0),
         None
     };
 
