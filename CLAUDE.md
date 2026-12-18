@@ -19,7 +19,7 @@ Fork of Pixar's OpenUSD (`chrizzFTD/OpenUSD`). Upstream code lives under `pxr/`
 
 Used to change OpenUSD and [thegrill/grill](https://github.com/thegrill/grill) together.
 When a session has both repos, the `grill` environment's setup script creates
-`/opt/usd-dev` from `grill/environment-usd-dev.yml`: Python 3.14 and OpenUSD's
+`/opt/usd-dev` from `grill/environment-usd-dev.yml`: Python 3.15 and OpenUSD's
 dependencies from conda-forge (oneTBB, OpenSubdiv 3.7, MaterialX, PySide6, PyOpenGL,
 glfw, jinja2), plus cmake < 4, ninja, ccache and gdb. It holds no `openusd`: build it
 **on request**, into that same prefix, so `pxr`, `usdview` and the tools work with no
@@ -34,36 +34,47 @@ cmake -S /home/user/OpenUSD -B $USD_BUILD -G Ninja -DCMAKE_BUILD_TYPE=RelWithDeb
   -DPython3_EXECUTABLE=/opt/usd-dev/bin/python -DCMAKE_EXE_LINKER_FLAGS=-Wl,--no-as-needed \
   -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache \
   -DPXR_ENABLE_MATERIALX_SUPPORT=ON -DPXR_BUILD_TUTORIALS=OFF -DPXR_BUILD_TESTS=ON
-ninja -C $USD_BUILD install                       # about 50 min cold on 4 cores, 13 GB build tree
+ninja -C $USD_BUILD install                       # about 45 min cold on 4 cores, 13 GB build tree
 python -m pip install --no-deps -e /home/user/grill && (cd /home/user/grill && python -m pytest)
-cd $USD_BUILD && QT_QPA_PLATFORM=offscreen xvfb-run -a -s "-screen 0 1920x1080x24" \
+cd $USD_BUILD && xvfb-run -a -s "-screen 0 1920x1080x24" \
   ctest -j4 --timeout 900 --output-on-failure -E "testWorkThreadLimitsDefault|_Perf_" -LE flaky
 ```
 
 - Compiler is the system gcc 13. Conda's libraries need at most GLIBCXX 3.4.29, so this works.
-- `-Wl,--no-as-needed` is required: conda's Python links libpython statically, so
-  `PXR_PY_UNDEFINED_DYNAMIC_LOOKUP` turns on and libraries leave Python symbols undefined.
-  Ubuntu's gcc passes `--as-needed`, which drops `libpython` from test executables
-  (`undefined reference to PyTuple_GetItem`, first seen on `testJsIO`).
+- `-Wl,--no-as-needed` is required for conda's Python 3.14, which links libpython
+  statically: `PXR_PY_UNDEFINED_DYNAMIC_LOOKUP` turns on, libraries leave Python symbols
+  undefined, and Ubuntu's gcc passes `--as-needed`, which drops `libpython` from test
+  executables (`undefined reference to PyTuple_GetItem`, first seen on `testJsIO`).
+  conda's Python 3.15 ships `libpython3.15.so`, so libraries link it directly; the
+  flag is harmless there.
+- Switching Python versions needs a fresh build tree. ccache still helps less than
+  expected (24% hits from 3.14 to 3.15): most sources include Python headers indirectly.
+- Don't set `QT_QPA_PLATFORM=offscreen` for ctest: Qt then prints "This plugin does not
+  support propagateSizeHints()", which breaks the `testUsdviewFileArguments*` baselines,
+  and `testUsdAppUtilsFrameRecorder` finds no renderer plugin. Xvfb is enough.
 - Build type is RelWithDebInfo (`-O2 -g`, debuggable with `gdb`; some locals show as
   optimized out). For `-O0` everywhere, configure with `-DCMAKE_BUILD_TYPE=Debug`
   (much slower usdview on large scenes such as ALab).
 - GL tests run on Mesa llvmpipe (OpenGL 4.5 core) under Xvfb. They need the
   `GLX_SAMPLES` fix in `garch/glPlatformDebugWindowGLX.cpp` (commit "Don't request
   GLX_SAMPLES=1 ..."): without it all ~600 GL tests abort on `glXChooseFBConfig failed`.
-- Baseline (dev `114ff24e4`, 2026-12-16): 1805/1830 pass, about 20 min. Expected failures:
-  - Running as root: `TfFileUtils`, `TfAtomicOfstreamWrapper`, `TfSafeOutputFile`.
-    `testUsdUtilsStitchClips` and `testUsdEditFilePermissions1` failed once in a full
-    parallel run and passed on `--rerun-failed`.
+- Baseline (dev `114ff24e4`, Python 3.15.3): 1803/1830 pass, about 15 min; Python 3.14
+  showed the same failures. Expected failures:
+  - Running as root (`chmod a-w` does not stop root): `TfFileUtils`,
+    `TfAtomicOfstreamWrapper`, `TfSafeOutputFile`, `testUsdUtilsStitchClips`,
+    `testUsdEditFilePermissions1`.
   - llvmpipe has no bindless buffers: 9 `testHdStCodeGen_GL_*` (baselines expect them).
   - MaterialX 1.39.6 here vs 1.39.4 in the baselines (conda-forge has no 1.39.4):
     9 `testHdStMaterialXShaderGen_*`.
   - llvmpipe limits and precision: `testHdStInstancing_Div5_Level2` (18/16 storage
     blocks), `testHdxPresentTask`, `testHdxPickResolveMode`,
     `testUsdImagingGLPickAndHighlight_SceneIndex`.
-- grill's 33 tests pass against this build.
-- Newer Python versions (3.15) depend on conda-forge builds of PySide6 and the other
-  dependencies; until those exist, they must come from elsewhere.
+- grill's 33 tests pass against this build, and usdview renders ALab
+  (`/opt/grill-assets/ALab/ALab/entry.usda`, camera
+  `/root/camera01/GEO/renderCam_hrc/renderCam_buffer/renderCam_srt/renderCam`).
+- Python 3.15 needed no source changes on this `dev`. A newer Python version needs
+  conda-forge builds of PySide6 and numpy for it: check with
+  `micromamba create --dry-run` before changing the env file.
 
 ## Core build in the "OpenUSD" cloud environment (Pyodide work)
 
