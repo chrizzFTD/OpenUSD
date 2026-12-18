@@ -76,6 +76,77 @@ cd $USD_BUILD && xvfb-run -a -s "-screen 0 1920x1080x24" \
   conda-forge builds of PySide6 and numpy for it: check with
   `micromamba create --dry-run` before changing the env file.
 
+## Free-threaded Python (3.15t)
+
+Core only (no imaging, usdview or Qt), in its own prefix and build tree so `/opt/usd-dev`
+stays untouched. Branch `claude/python-3.15t-core`.
+
+```bash
+export MAMBA_ROOT_PREFIX=/opt/micromamba
+micromamba create -y -p /opt/usd-ft -c conda-forge python-freethreading=3.15 \
+  "libpython=*=*cp315t*" tbb-devel jinja2 "cmake>=3.26,<4" ninja ccache \
+  numpy "networkx>=3.4" "pydot>=3.0.1" pytest pip
+/opt/usd-ft/bin/python -m pip install "grill-names>=2.6.0"
+export PATH=/opt/usd-ft/bin:$PATH USD_BUILD=/home/user/usd-build-ft   # always: see ninja below
+export CCACHE_DIR=/home/user/.ccache-usd CCACHE_BASEDIR=/home/user CCACHE_COMPILERCHECK=content CCACHE_NOHASHDIR=1
+cmake -S /home/user/OpenUSD -B $USD_BUILD -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DCMAKE_INSTALL_PREFIX=/opt/usd-ft -DCMAKE_PREFIX_PATH=/opt/usd-ft \
+  -DPython3_EXECUTABLE=/opt/usd-ft/bin/python -DPXR_PY_UNDEFINED_DYNAMIC_LOOKUP=ON \
+  -DCMAKE_EXE_LINKER_FLAGS=-Wl,--no-as-needed \
+  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+  -DPXR_BUILD_IMAGING=OFF -DPXR_BUILD_USD_IMAGING=OFF -DPXR_BUILD_USDVIEW=OFF \
+  -DPXR_BUILD_EXAMPLES=OFF -DPXR_BUILD_TUTORIALS=OFF -DPXR_BUILD_TESTS=ON
+ninja -C $USD_BUILD -k 0 install                  # about 35 min cold on 4 cores
+cd $USD_BUILD && ctest -j4 --timeout 900 --output-on-failure -E "testWorkThreadLimitsDefault|_Perf_" -LE flaky
+python -m pip install --no-deps -e /home/user/grill
+cd /home/user/grill && PYTHON_GIL=1 python -m pytest --noconftest tests/test_usd.py tests/test_cook.py
+```
+
+Linking (conda-forge `python-freethreading` 3.15.3, `cp315t`):
+- `bin/python3.15t` links the interpreter statically and the `python` package ships no
+  libpython at all, yet `sysconfig` reports `LDLIBRARY=libpython3.15t.so` and
+  `Py_ENABLE_SHARED=1`. So OpenUSD's auto-detection leaves
+  `PXR_PY_UNDEFINED_DYNAMIC_LOOKUP` OFF, and CMake's `FindPython3` fails
+  (`missing: Python3_LIBRARIES`). Install the separate `libpython` `cp315t` package (for
+  executables that embed Python) and set `PXR_PY_UNDEFINED_DYNAMIC_LOOKUP=ON` yourself:
+  libraries linking `libpython3.15t.so` would load a second interpreter into `python`.
+  Keep `-Wl,--no-as-needed` for the test executables.
+- Don't use `libpython-static`: both `libpython3.15t.a` and `libpython3.15t.nolto.a` hold
+  slim GCC 15 LTO objects, which the system GCC 13 cannot link ("LTO version 15.1
+  instead of the expected 13.1").
+- Use conda's ninja (1.13): the system ninja (1.11) misreads `.ninja_log` and rebuilds
+  everything.
+
+Free-threading in the build:
+- CMake does not detect free-threading: `Py_GIL_DISABLED` comes from `pyconfig.h`
+  (Linux/macOS; Windows needs it defined by the build). Modules keep the plain `.so`
+  suffix (`pxr/Tf/_tf.so`, not `.cpython-315t-*.so`), so nothing stops a GIL build's
+  modules loading into 3.15t. conda adds `lib/python3.15/site-packages` to 3.15t's
+  `sys.path`, so keep GIL and free-threaded builds in separate prefixes.
+- Bindings install to `lib/python3.15t/site-packages` (the `PXR_PYTHON_INSTALL_DIR`
+  default now follows `sysconfig`'s `abi_thread`; it used `lib/python3.15`).
+- About 1900 `-Wstringop-overflow` warnings from `pyatomic_gcc.h` (`Py_INCREF` inlined
+  into Boost.Python): a GCC 13 false positive on free-threaded refcounting.
+- Importing `pxr` re-enables the GIL with a `RuntimeWarning` (`pxr.Tf._tf` has not
+  declared...). `tf/pyModule.h` (the `PyInit__<lib>` functions behind `TF_WRAP_MODULE`)
+  calls Boost.Python's `init_module` without its `gil_not_used` flag. Boost.Python
+  supports it (`mod_gil_not_used`, `module_init.hpp`, `src/module.cpp`; test
+  `python_module_nogil` passes) and guards its own registries with `pymutex`.
+- `PYTHON_GIL=0` (or `-X gil=0`) keeps the GIL off anyway. That is unsafe today:
+  `tf/pyIdentity.cpp` uses `TfPyLock` (the GIL) as the only lock for
+  `Tf_PyIdentityHelper`'s identity map, `Tf_PyOwnershipPtrMap::_cache` and the shared
+  `_pyLocks` vector. Concurrent `Sdf.Layer` creation from Python threads corrupts the
+  heap, and `testSdfLayer` (`test_OpenCloseThreadSafety`) fails with "Multiple Python
+  objects for C++ object".
+
+Baseline (dev `114ff24e4` + this branch, Python 3.15.3t, RelWithDebInfo): 1035/1040 pass
+in about 2 min; the 5 root-permission tests listed above fail. `testSdrRegistry` needed a
+test fix: it compared `id()`s of two temporary wrappers, which only matched because
+CPython's GIL build reuses the freed address. With `PYTHON_GIL=0`, `testSdfLayer` also
+fails. grill's `test_usd.py` and `test_cook.py` (13 tests) pass with `PYTHON_GIL=1` and
+`PYTHON_GIL=0`; without either, grill's `filterwarnings = error` turns the GIL warning
+into a collection error.
+
 ## Core build in the "OpenUSD" cloud environment (Pyodide work)
 
 That environment's setup script preinstalls `libtbb-dev`, `ccache`, `ninja`, `jinja2`, `uv`,
