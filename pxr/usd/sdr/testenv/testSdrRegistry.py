@@ -142,7 +142,13 @@ class TestShaderNode(unittest.TestCase):
             "TestNodeGLSLFX"
         }
 
-        assert id(self.reg.GetShaderNodeByName(nodes[0].GetName())) == id(nodes[0])
+        # GetShaderNodeByName returns the node whose source type comes first in
+        # typePriority.  Compare by identifier and source type: each call
+        # returns a new Python wrapper, so id() cannot identify the node.
+        node = self.reg.GetShaderNodeByName(
+            nodes[0].GetName(), [nodes[0].GetSourceType()])
+        assert (node.GetIdentifier(), node.GetSourceType()) == \
+            (nodes[0].GetIdentifier(), nodes[0].GetSourceType())
 
         nodeName = "TestNodeSameName"
         nodeIdentifier = "TestNodeSameName"
