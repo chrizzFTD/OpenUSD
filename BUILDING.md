@@ -140,6 +140,7 @@ platform and version of Python used to build USD:
 
 - Linux / macOS:
   - `<prefix>/lib/pythonX.Y/site-packages`
+  - `<prefix>/lib/pythonX.Yt/site-packages` for free-threaded Python builds
 
 - Windows:
   - `<prefix>/Lib/site-packages`

@@ -70,14 +70,24 @@ if(PXR_ENABLE_PYTHON_SUPPORT)
     # Set the default Python bindings install directory if the user has not
     # provided an explicit value. The default is "lib/pythonX.Y/site-packages"
     # relative to the install prefix, matching the directory where the USD
-    # shared libraries are installed. On Windows the convention is simply
-    # "Lib/site-packages" (no version component).
+    # shared libraries are installed. Free-threaded builds of Python (3.13+)
+    # use "lib/pythonX.Yt/site-packages" instead. On Windows the convention is
+    # simply "Lib/site-packages" (no version component).
     if(NOT PXR_PYTHON_INSTALL_DIR)
         if(WIN32)
             set(_pxr_default_python_install_dir "Lib/site-packages")
         else()
+            # sysconfig's "abi_thread" is "t" for free-threaded builds and
+            # empty (or missing, before Python 3.13) otherwise.
+            execute_process(
+                COMMAND ${PYTHON_EXECUTABLE} "-c"
+                    "import sysconfig;print(sysconfig.get_config_var('abi_thread') or '')"
+                OUTPUT_STRIP_TRAILING_WHITESPACE
+                OUTPUT_VARIABLE _pxr_python_abi_thread
+            )
             set(_pxr_default_python_install_dir
-                "lib/python${PYTHON_VERSION_MAJOR}.${PYTHON_VERSION_MINOR}/site-packages")
+                "lib/python${PYTHON_VERSION_MAJOR}.${PYTHON_VERSION_MINOR}${_pxr_python_abi_thread}/site-packages")
+            unset(_pxr_python_abi_thread)
         endif()
         set(PXR_PYTHON_INSTALL_DIR "${_pxr_default_python_install_dir}"
             CACHE STRING
