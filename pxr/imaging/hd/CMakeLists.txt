@@ -390,6 +390,17 @@ pxr_build_test(testHdPrefixingSceneIndex
        testenv/testHdPrefixingSceneIndex.cpp
 )
 
+pxr_build_test(testHdRendererPluginRegistry
+   LIBRARIES
+       hd
+       plug
+       tf
+       arch
+
+   CPPFILES
+       testenv/testHdRendererPluginRegistry.cpp
+)
+
 pxr_build_test(testHdSortedIds
    LIBRARIES
        hd
@@ -487,6 +498,11 @@ pxr_register_test(testHdSceneIndex
 
 pxr_register_test(testHdPrefixingSceneIndex
     COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testHdPrefixingSceneIndex"
+)
+
+pxr_register_test(testHdRendererPluginRegistry
+    COMMAND "${CMAKE_INSTALL_PREFIX}/tests/testHdRendererPluginRegistry"
+    TESTENV testenv/testHdRendererPluginRegistry
 )
 
 pxr_register_test(testHdSortedIds
