@@ -79,7 +79,8 @@ cd $USD_BUILD && xvfb-run -a -s "-screen 0 1920x1080x24" \
 ## Free-threaded Python (3.15t)
 
 Core only (no imaging, usdview or Qt), in its own prefix and build tree so `/opt/usd-dev`
-stays untouched. Branch `claude/python-3.15t-core`.
+stays untouched. Branches `claude/python-3.15t-core` (build), then
+`claude/python-3.15t-nogil` (GIL-free bindings; drop the option on the former).
 
 ```bash
 export MAMBA_ROOT_PREFIX=/opt/micromamba
@@ -90,7 +91,7 @@ micromamba create -y -p /opt/usd-ft -c conda-forge python-freethreading=3.15 \
 export PATH=/opt/usd-ft/bin:$PATH USD_BUILD=/home/user/usd-build-ft   # always: see ninja below
 export CCACHE_DIR=/home/user/.ccache-usd CCACHE_BASEDIR=/home/user CCACHE_COMPILERCHECK=content CCACHE_NOHASHDIR=1
 cmake -S /home/user/OpenUSD -B $USD_BUILD -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
-  -DCMAKE_INSTALL_PREFIX=/opt/usd-ft -DCMAKE_PREFIX_PATH=/opt/usd-ft \
+  -DPXR_ENABLE_PYTHON_FREE_THREADING=ON -DCMAKE_INSTALL_PREFIX=/opt/usd-ft -DCMAKE_PREFIX_PATH=/opt/usd-ft \
   -DPython3_EXECUTABLE=/opt/usd-ft/bin/python -DPXR_PY_UNDEFINED_DYNAMIC_LOOKUP=ON \
   -DCMAKE_EXE_LINKER_FLAGS=-Wl,--no-as-needed \
   -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache \
@@ -99,7 +100,7 @@ cmake -S /home/user/OpenUSD -B $USD_BUILD -G Ninja -DCMAKE_BUILD_TYPE=RelWithDeb
 ninja -C $USD_BUILD -k 0 install                  # about 35 min cold on 4 cores
 cd $USD_BUILD && ctest -j4 --timeout 900 --output-on-failure -E "testWorkThreadLimitsDefault|_Perf_" -LE flaky
 python -m pip install --no-deps -e /home/user/grill
-cd /home/user/grill && PYTHON_GIL=1 python -m pytest --noconftest tests/test_usd.py tests/test_cook.py
+cd /home/user/grill && python -m pytest --noconftest tests/test_usd.py tests/test_cook.py
 ```
 
 Linking (conda-forge `python-freethreading` 3.15.3, `cp315t`):
@@ -127,25 +128,40 @@ Free-threading in the build:
   default now follows `sysconfig`'s `abi_thread`; it used `lib/python3.15`).
 - About 1900 `-Wstringop-overflow` warnings from `pyatomic_gcc.h` (`Py_INCREF` inlined
   into Boost.Python): a GCC 13 false positive on free-threaded refcounting.
-- Importing `pxr` re-enables the GIL with a `RuntimeWarning` (`pxr.Tf._tf` has not
-  declared...). `tf/pyModule.h` (the `PyInit__<lib>` functions behind `TF_WRAP_MODULE`)
-  calls Boost.Python's `init_module` without its `gil_not_used` flag. Boost.Python
-  supports it (`mod_gil_not_used`, `module_init.hpp`, `src/module.cpp`; test
-  `python_module_nogil` passes) and guards its own registries with `pymutex`.
-- `PYTHON_GIL=0` (or `-X gil=0`) keeps the GIL off anyway. That is unsafe today:
-  `tf/pyIdentity.cpp` uses `TfPyLock` (the GIL) as the only lock for
-  `Tf_PyIdentityHelper`'s identity map, `Tf_PyOwnershipPtrMap::_cache` and the shared
-  `_pyLocks` vector. Concurrent `Sdf.Layer` creation from Python threads corrupts the
-  heap, and `testSdfLayer` (`test_OpenCloseThreadSafety`) fails with "Multiple Python
-  objects for C++ object".
+- Without `-DPXR_ENABLE_PYTHON_FREE_THREADING=ON` (branch `claude/python-3.15t-nogil`),
+  importing `pxr` re-enables the GIL with a `RuntimeWarning` (`pxr.Tf._tf` has not
+  declared...). The option defines `PXR_PYTHON_MODULE_GIL_NOT_USED` for every Python
+  module target, and `tf/pyModule.h` then passes `gil_not_used` to Boost.Python's
+  `init_module`. Check with `python -W error -c "import sys; from pxr import Usd;
+  print(sys._is_gil_enabled())"`. Reconfiguring with it rebuilds every module.
+- What made the GIL-free bindings safe (each a commit on that branch, under
+  `PYTHON_GIL=0` before the switch existed):
+  - `tf/pyIdentity.cpp` used `TfPyLock` (the GIL) as the only lock for the identity
+    map, the ownership cache and the shared `_pyLocks` vector: heap corruption and
+    "Multiple Python objects for C++ object" in `testSdfLayer`. Now `Tf_PyMutex`
+    (`pyMutexPrivate.h`: `PyMutex` under `Py_GIL_DISABLED`, a no-op otherwise), per-thread
+    lock state, and decrefs deferred until the unique-changed lock is released (a decref
+    there can run `~SdfLayer`, which takes the layer registry lock: deadlock).
+  - `TfRefPtr` counts: the sign marks the unique-changed listener, and `fetch_add`
+    raced the sign flip (expired wrappers, `None`, double destroy). Now CAS loops.
+  - Boost.Python's implicit-conversion loop guard was a global set: concurrent
+    `str` → `SdfPath` conversions failed with `ArgumentError`. Now `thread_local`.
+  - Tf registries (enums, notice generators, object finders, wrap context).
+- Stress scripts used for this live only in the session scratchpad; the regression test
+  is `testSdfLayer.py` `test_PythonWrappersThreadSafety`.
+- Not done yet: imaging and usdview audit, a TSan build, Windows (`Py_GIL_DISABLED` must
+  be defined by the build there, and nothing does), tagging modules with `EXT_SUFFIX`.
 
-Baseline (dev `114ff24e4` + this branch, Python 3.15.3t, RelWithDebInfo): 1035/1040 pass
-in about 2 min; the 5 root-permission tests listed above fail. `testSdrRegistry` needed a
-test fix: it compared `id()`s of two temporary wrappers, which only matched because
-CPython's GIL build reuses the freed address. With `PYTHON_GIL=0`, `testSdfLayer` also
-fails. grill's `test_usd.py` and `test_cook.py` (13 tests) pass with `PYTHON_GIL=1` and
-`PYTHON_GIL=0`; without either, grill's `filterwarnings = error` turns the GIL warning
-into a collection error.
+Baseline (dev `114ff24e4` + `claude/python-3.15t-core`, Python 3.15.3t,
+RelWithDebInfo): 1035/1040 pass in about 2 min; the 5 root-permission tests listed
+above fail. `testSdrRegistry` needed a test fix: it compared `id()`s of two temporary
+wrappers, which only matched because CPython's GIL build reuses the freed address.
+With `PYTHON_GIL=0` on that branch, `testSdfLayer` also fails. On
+`claude/python-3.15t-nogil` with the option ON: the same 1035/1040 with the GIL off and
+no `PYTHON_GIL`, and grill's `test_usd.py` and `test_cook.py` (13 tests) pass without
+`PYTHON_GIL`. Without the option, grill's `filterwarnings = error` turns the GIL warning
+into a collection error, so set `PYTHON_GIL=1` or `PYTHON_GIL=0`. `PYTHON_GIL=1`
+makes Boost.Python's `python_module_nogil` test fail (it expects the GIL off).
 
 ## Core build in the "OpenUSD" cloud environment (Pyodide work)
 
