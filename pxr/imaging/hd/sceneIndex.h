@@ -9,6 +9,7 @@
 
 #include "pxr/pxr.h"
 
+#include <mutex>
 #include <set>
 #include <unordered_map>
 
@@ -301,6 +302,10 @@ private:
         std::unordered_map<std::string, HdSceneIndexBasePtr>;
 
     _NamedInstanceMap _namedInstances;
+
+    // Guards _namedInstances.  Even the getters modify it, as they remove
+    // expired instances.
+    std::mutex _mutex;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

@@ -290,12 +290,14 @@ void
 HdSceneIndexNameRegistry::RegisterNamedSceneIndex(
     const std::string &name, HdSceneIndexBasePtr instance)
 {
+    std::lock_guard<std::mutex> lock(_mutex);
     _namedInstances[name] = instance;
 }
 
 std::vector<std::string>
 HdSceneIndexNameRegistry::GetRegisteredNames()
 {
+    std::lock_guard<std::mutex> lock(_mutex);
     std::vector<std::string> result;
     result.reserve(_namedInstances.size());
 
@@ -315,6 +317,7 @@ HdSceneIndexNameRegistry::GetRegisteredNames()
 HdSceneIndexBaseRefPtr
 HdSceneIndexNameRegistry::GetNamedSceneIndex(const std::string &name)
 {
+    std::lock_guard<std::mutex> lock(_mutex);
     _NamedInstanceMap::const_iterator it = _namedInstances.find(name);
     if (it == _namedInstances.end()) {
         return nullptr;
