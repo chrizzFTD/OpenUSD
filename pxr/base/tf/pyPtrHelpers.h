@@ -238,6 +238,16 @@ struct _ConstPtrToPython {
     }
 };
 
+// Make the new python object \p obj for \p p its identity and return it, or,
+// if another thread made an identity for \p p since TfMakePyPtr looked for
+// one, return that one instead.  Steals the reference to \p obj.
+template <typename Ptr>
+PyObject *_EstablishIdentity(Ptr const &p, PyObject *obj) {
+    PyObject *ret = Tf_PyEstablishPythonIdentity(p, obj);
+    Py_DECREF(obj);
+    return ret;
+}
+
 template <typename Ptr>
 struct _PtrToPython {
     _PtrToPython() {
@@ -246,7 +256,7 @@ struct _PtrToPython {
     static PyObject *convert(Ptr const &p) {
         std::pair<PyObject*, bool> ret = TfMakePyPtr<Ptr>::Execute(p);
         if (ret.second) {
-            Tf_PySetPythonIdentity(p, ret.first);
+            return _EstablishIdentity(p, ret.first);
         }
         return ret.first;
     }
@@ -283,7 +293,7 @@ struct _PtrToPythonWrapper {
             ret.first = _originalConverter(x);
         }
         if (ret.second) {
-            Tf_PySetPythonIdentity(p, ret.first);
+            return _EstablishIdentity(p, ret.first);
         }
         return ret.first;
     }

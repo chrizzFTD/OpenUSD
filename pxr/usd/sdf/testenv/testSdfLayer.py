@@ -1456,6 +1456,38 @@ over "test"
             Sdf.Layer.Find('new_layer.test_target_format',
                            args={'target':'B'}))
 
+    def test_PythonWrappersThreadSafety(self):
+        # Create, convert and drop layers' Python objects from many threads.
+        # Without the GIL (free-threaded Python), this races on the Python
+        # identities of C++ objects, their reference counts and Python
+        # argument conversions (such as str to Sdf.Path).
+        import threading
+        THREADS = 8
+        ITERATIONS = 200
+        shared = Sdf.Layer.CreateAnonymous()
+        barrier = threading.Barrier(THREADS)
+        errors = []
+
+        def work():
+            try:
+                barrier.wait()
+                for i in range(ITERATIONS):
+                    layer = Sdf.Layer.CreateAnonymous()
+                    spec = Sdf.CreatePrimInLayer(layer, '/p%d' % (i % 7))
+                    self.assertIs(spec.layer, layer)
+                    self.assertIs(
+                        Sdf.Layer.Find(shared.identifier), shared)
+                    del spec, layer
+            except Exception as e:
+                errors.append(e)
+
+        threads = [threading.Thread(target=work) for _ in range(THREADS)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(errors, [])
+
     def test_OpenCloseThreadSafety(self):
         import concurrent.futures
         PATH = "testSdfLayer_OpenCloseThreadSafety.usda"

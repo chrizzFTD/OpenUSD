@@ -275,6 +275,7 @@ pxr_library(tf
         pxrDoubleConversion/strtod.h
         pxrLZ4/lz4.h
         pxrTslExt.h
+        pyMutexPrivate.h
         pyWeakObject.h
 
     CPPFILES

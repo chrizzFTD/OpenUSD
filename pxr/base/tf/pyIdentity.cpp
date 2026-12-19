@@ -10,6 +10,7 @@
 #include "pxr/base/tf/hash.h"
 #include "pxr/base/tf/mallocTag.h"
 #include "pxr/base/tf/pyIdentity.h"
+#include "pxr/base/tf/pyMutexPrivate.h"
 #include "pxr/base/tf/pyUtils.h"
 #include "pxr/base/tf/staticData.h"
 #include "pxr/base/tf/stackTrace.h"
@@ -27,141 +28,78 @@ PXR_NAMESPACE_OPEN_SCOPE
 
 Tf_PyOwnershipPtrMap::_CacheType Tf_PyOwnershipPtrMap::_cache;
 
+namespace {
 
-struct Tf_PyIdHandle {
+// The states from PyGILState_Ensure for this thread's nested _LockPython
+// calls; see _LockPython below.
+thread_local vector<PyGILState_STATE> _pyLockStates;
 
-    TF_MALLOC_TAG_NEW("Tf", "Tf_PyIdHandle");
+// References that _DeferredDecRefs could not drop while this thread was in
+// _LockPython; _UnlockPython drops them.
+thread_local vector<PyObject *> _pendingDecRefs;
 
-    Tf_PyIdHandle();
-    explicit Tf_PyIdHandle(PyObject *obj);
-    Tf_PyIdHandle(Tf_PyIdHandle const &other);
-    Tf_PyIdHandle &operator=(Tf_PyIdHandle const &other);
-    ~Tf_PyIdHandle();
-    void CleanUp();
-    void Release() const;
-    void Acquire() const;
-
-    // Return a new reference to the referent, or null if it has expired.
-    PyObject *GetRef() const;
-
-    // Return the referent without owning a reference to it, or null if it has
-    // expired.  Only valid for comparison and diagnostics; the result may
-    // expire as soon as the caller drops the GIL.
-    PyObject *PeekPtr() const;
-
-    // The reference acquired by Acquire(), or null when not acquired.
-    mutable PyObject *_acquired;
-    PyObject *_weakRef;
-};
-
-
-
-Tf_PyIdHandle::Tf_PyIdHandle() :
-    _acquired(nullptr), _weakRef(nullptr)
-{
-}
-
-Tf_PyIdHandle::Tf_PyIdHandle(PyObject *obj) :
-    _acquired(nullptr), _weakRef(nullptr)
-{
-    TfPyLock lock;
-    _weakRef = PyWeakref_NewRef(obj, 0);
-    Acquire();
-}
-
-Tf_PyIdHandle::Tf_PyIdHandle(Tf_PyIdHandle const &other) :
-    _acquired(nullptr), _weakRef(nullptr)
-{
-    *this = other;
-}
-
-Tf_PyIdHandle &
-Tf_PyIdHandle::operator=(Tf_PyIdHandle const &other)
-{
-    CleanUp();
-    if (other._weakRef) {
-        _weakRef = other._weakRef;
-        TfPyLock lock;
-        Py_INCREF(_weakRef);
-        if (other._acquired) {
-            Acquire();
+// Python references to drop once the lock is released.  Dropping a reference
+// can run arbitrary code, including C++ destructors that take other locks, so
+// if this thread is in _LockPython, they are dropped when it leaves instead.
+class _DeferredDecRefs {
+public:
+    _DeferredDecRefs() = default;
+    _DeferredDecRefs(_DeferredDecRefs const &) = delete;
+    _DeferredDecRefs &operator=(_DeferredDecRefs const &) = delete;
+    ~_DeferredDecRefs() {
+        if (!_pyLockStates.empty()) {
+            _pendingDecRefs.insert(
+                _pendingDecRefs.end(), _objs.begin(), _objs.end());
+            return;
+        }
+        for (PyObject *obj: _objs) {
+            Py_XDECREF(obj);
         }
     }
-    return *this;
-}
-
-Tf_PyIdHandle::~Tf_PyIdHandle() {
-    CleanUp();
-}
-
-void Tf_PyIdHandle::CleanUp() {
-    if (_acquired) {
-        Release();
+    void Add(PyObject *obj) {
+        if (obj) {
+            _objs.push_back(obj);
+        }
     }
-    TfPyLock lock;
-    Py_CLEAR(_weakRef);
-}
+private:
+    vector<PyObject *> _objs;
+};
 
-void Tf_PyIdHandle::Release() const {
-    if (_weakRef && !_acquired) {
-        // CODE_COVERAGE_OFF Can only get here if there's a bug.
-        TF_CODING_ERROR("Releasing while not acquired!");
-        return;
-        // CODE_COVERAGE_ON
-    }
-    // Holding the acquired reference keeps the referent alive, so there is no
-    // need to consult the weak reference to find it.
-    TfPyLock lock;
-    Py_CLEAR(_acquired);
-}
+} // anon
 
-void Tf_PyIdHandle::Acquire() const {
-    if (_acquired) {
-        // CODE_COVERAGE_OFF Can only get here if there's a bug.
-        TF_CODING_ERROR("Acquiring while already acquired!");
-        return;
-        // CODE_COVERAGE_ON
+// A Python identity: a weak reference to the Python object, plus a strong
+// reference while C++ code holds the object (see Tf_PyOwnershipPtrMap).
+// Accessed only while holding _GetIdentityMapMutex().
+struct Tf_PyIdHandle {
+    // Return a new reference to the referent, or null if it has expired.
+    PyObject *GetRef() const {
+        if (!weakRef) {
+            return nullptr;
+        }
+        PyObject *obj;
+        if (Tf_PyWeakrefGetRef(weakRef, &obj) < 0) {
+            // CODE_COVERAGE_OFF weakRef always comes from PyWeakref_NewRef,
+            // so this can only happen if there's a bug.  Note that obj is
+            // unspecified on this path and must not be read.
+            PyErr_Clear();
+            return nullptr;
+            // CODE_COVERAGE_ON
+        }
+        return obj;
     }
-    TfPyLock lock;
-    // The reference returned here becomes the acquired reference.
-    _acquired = GetRef();
-    if (!_acquired) {
-        // CODE_COVERAGE_OFF Can only get here if there's a bug.
-        TF_CODING_ERROR("Acquiring Python identity with expired Python "
-                        "object!");
-        TfLogStackTrace("Acquiring Python identity with expired Python "
-                        "object!");
-        // CODE_COVERAGE_ON
-    }
-}
 
-PyObject *
-Tf_PyIdHandle::GetRef() const {
-    if (!_weakRef) {
-        return nullptr;
+    // Hand the references held by this handle to \p decRefs.
+    void Clear(_DeferredDecRefs *decRefs) {
+        decRefs->Add(weakRef);
+        decRefs->Add(acquired);
+        weakRef = acquired = nullptr;
     }
-    TfPyLock lock;
-    PyObject *obj;
-    if (Tf_PyWeakrefGetRef(_weakRef, &obj) < 0) {
-        // CODE_COVERAGE_OFF _weakRef always comes from PyWeakref_NewRef, so
-        // this can only happen if there's a bug.  Note that obj is unspecified
-        // on this path and must not be read.
-        TF_CODING_ERROR("Expected a Python weak reference");
-        PyErr_Clear();
-        return nullptr;
-        // CODE_COVERAGE_ON
-    }
-    return obj;
-}
 
-PyObject *
-Tf_PyIdHandle::PeekPtr() const {
-    TfPyLock lock;
-    PyObject *obj = GetRef();
-    Py_XDECREF(obj);
-    return obj;
-}
-
+    PyObject *weakRef = nullptr;
+    // The reference acquired by Tf_PyIdentityHelper::Acquire, or null when
+    // not acquired.
+    PyObject *acquired = nullptr;
+};
 
 typedef TfHashMap<void const *, Tf_PyIdHandle, TfHash> _IdentityMap;
 
@@ -171,6 +109,11 @@ static _IdentityMap& _GetIdentityMap()
     return *_identityMap;
 }
 
+static Tf_PyMutex &_GetIdentityMapMutex()
+{
+    static Tf_PyMutex *mutex = new Tf_PyMutex();
+    return *mutex;
+}
 
 static void _WeakBaseDied(void const *key) {
     // Python may be already shut down (like in exit()).  If so, do nothing.
@@ -241,17 +184,73 @@ static void _IssueMultipleIdentityErrorStacks(void const *)
 #endif
 
 
+// With the GIL, an identity that has expired while acquired, or that is
+// acquired or released twice in a row, can only come from a bug.  Free-threaded
+// Python can destroy the Python object of an identity while another thread
+// takes a new reference to its C++ object, which acquires the identity: then
+// these states are expected, and the next identity set for the object replaces
+// the expired one.
+#ifdef Py_GIL_DISABLED
+static constexpr bool _identityRacesExpected = true;
+#else
+static constexpr bool _identityRacesExpected = false;
+#endif
+
+// Make \p obj the identity of \p key and return null, unless \p key already
+// has an identity.  Then return a new reference to it, or null if it has
+// expired, and set \p *existed.  An existing identity stays in place if it is
+// \p obj, or if it has not expired and \p keepLive is true; otherwise \p obj
+// replaces it.  The caller must hold a TfPyLock.
+static PyObject *
+_SetIdentity(void const *key, PyObject *obj, bool keepLive, bool *existed,
+             _DeferredDecRefs *decRefs)
+{
+    static std::once_flag once;
+    std::call_once(once, [](){
+        Tf_ExpiryNotifier::SetNotifier(_WeakBaseDied);
+    });
+
+    // Make the new identity before taking the lock, since this allocates.
+    Tf_PyIdHandle handle;
+    handle.weakRef = PyWeakref_NewRef(obj, 0);
+    if (!handle.weakRef) {
+        // CODE_COVERAGE_OFF Can only happen if obj does not support weak
+        // references, which would be a bug.
+        PyErr_Clear();
+        TF_CODING_ERROR("Could not make a weak reference to the Python "
+                        "identity of C++ object %p", key);
+        *existed = false;
+        return nullptr;
+        // CODE_COVERAGE_ON
+    }
+    Py_INCREF(obj);
+    handle.acquired = obj;
+
+    std::lock_guard<Tf_PyMutex> guard(_GetIdentityMapMutex());
+    auto result = _GetIdentityMap().insert({key, handle});
+    *existed = !result.second;
+    if (result.second) {
+        _RecordEstablishedIdentityStack(key);
+        return nullptr;
+    }
+    Tf_PyIdHandle &existing = result.first->second;
+    PyObject *existingObj = existing.GetRef();
+    if (existingObj == obj || (existingObj && keepLive)) {
+        handle.Clear(decRefs);
+    } else {
+        existing.Clear(decRefs);
+        existing = handle;
+        _RecordEstablishedIdentityStack(key);
+    }
+    return existingObj;
+}
+
 // Set the identity of ptr (which derives from TfWeakBase) to be the
 // python object \a obj.  
 void Tf_PyIdentityHelper::Set(void const *key, PyObject *obj) {
 
     TfAutoMallocTag2 tag("Tf", "Tf_PyIdentityHelper::Set");
-    
-    static std::once_flag once;
-    std::call_once(once, [](){
-        Tf_ExpiryNotifier::SetNotifier(_WeakBaseDied);
-    });
-    
+
     if (!key || !obj)
         return;
 
@@ -260,19 +259,19 @@ void Tf_PyIdentityHelper::Set(void const *key, PyObject *obj) {
     //        (size_t) obj, _GetTypeName(obj).c_str(), key);
 
     TfPyLock lock;
+    _DeferredDecRefs decRefs;
 
-    _IdentityMap& _identityMap = _GetIdentityMap();
-    _IdentityMap::iterator i = _identityMap.find(key);
+    bool existed;
+    // Hold a reference to the existing object while we report on it, since
+    // _GetTypeName calls back into Python.
+    pxr_boost::python::handle<> existing {
+        pxr_boost::python::allow_null(
+            _SetIdentity(key, obj, /* keepLive = */ false, &existed,
+                         &decRefs)) };
 
-    if (i == _identityMap.end()) {
-        _identityMap[key] = Tf_PyIdHandle(obj);
-        _RecordEstablishedIdentityStack(key);
-    } else if (i->second.PeekPtr() != obj) {
+    if (existed && existing.get() != obj &&
+        (existing || !_identityRacesExpected)) {
         // CODE_COVERAGE_OFF Can only get here if there's a bug.
-        // Hold a reference to the existing object while we report on it, since
-        // _GetTypeName calls back into Python.
-        pxr_boost::python::handle<> existing {
-            pxr_boost::python::allow_null(i->second.GetRef()) };
         TF_CODING_ERROR("Multiple Python objects for C++ object %p: "
                         "(Existing python object id %p with type %s, "
                         "new python object id %p with type %s)",
@@ -281,9 +280,29 @@ void Tf_PyIdentityHelper::Set(void const *key, PyObject *obj) {
                                  : "expired",
                         obj, _GetTypeName(obj).c_str());
         _IssueMultipleIdentityErrorStacks(key);
-        i->second = Tf_PyIdHandle(obj);
         // CODE_COVERAGE_ON
     }
+}
+
+PyObject *Tf_PyIdentityHelper::SetOrGet(void const *key, PyObject *obj) {
+
+    TfAutoMallocTag2 tag("Tf", "Tf_PyIdentityHelper::SetOrGet");
+
+    if (!key || !obj) {
+        Py_XINCREF(obj);
+        return obj;
+    }
+
+    TfPyLock lock;
+    _DeferredDecRefs decRefs;
+
+    bool existed;
+    if (PyObject *existing = _SetIdentity(
+            key, obj, /* keepLive = */ true, &existed, &decRefs)) {
+        return existing;
+    }
+    Py_INCREF(obj);
+    return obj;
 }
 
 // Return a new reference to the python object associated with ptr.  If
@@ -294,6 +313,7 @@ PyObject *Tf_PyIdentityHelper::Get(void const *key) {
     }
 
     TfPyLock lock;
+    std::lock_guard<Tf_PyMutex> guard(_GetIdentityMapMutex());
     _IdentityMap& _identityMap = _GetIdentityMap();
     _IdentityMap::iterator i = _identityMap.find(key);
     if (i == _identityMap.end()) {
@@ -310,7 +330,16 @@ Tf_PyIdentityHelper::Erase(void const *key) {
     if (!key)
         return;
     TfPyLock lock;
-    _GetIdentityMap().erase(key);
+    // Drop the identity's references after releasing the lock: that may
+    // destroy objects that erase other identities.
+    _DeferredDecRefs decRefs;
+    std::lock_guard<Tf_PyMutex> guard(_GetIdentityMapMutex());
+    _IdentityMap& _identityMap = _GetIdentityMap();
+    _IdentityMap::iterator i = _identityMap.find(key);
+    if (i == _identityMap.end())
+        return;
+    i->second.Clear(&decRefs);
+    _identityMap.erase(i);
     _EraseEstablishedIdentityStack(key);
 }
 
@@ -321,12 +350,40 @@ void Tf_PyIdentityHelper::Acquire(void const *key) {
 
     TfPyLock lock;
 
-    _IdentityMap& _identityMap = _GetIdentityMap();
-    _IdentityMap::iterator i = _identityMap.find(key);
-    if (i == _identityMap.end())
-        return;
+    bool alreadyAcquired = false;
+    bool expired = false;
+    {
+        std::lock_guard<Tf_PyMutex> guard(_GetIdentityMapMutex());
+        _IdentityMap& _identityMap = _GetIdentityMap();
+        _IdentityMap::iterator i = _identityMap.find(key);
+        if (i == _identityMap.end())
+            return;
 
-    i->second.Acquire();
+        Tf_PyIdHandle &handle = i->second;
+        if (handle.acquired) {
+            alreadyAcquired = true;
+        } else {
+            // The reference returned here becomes the acquired reference.
+            handle.acquired = handle.GetRef();
+            expired = !handle.acquired;
+        }
+    }
+
+    if (_identityRacesExpected) {
+        return;
+    }
+    if (alreadyAcquired) {
+        // CODE_COVERAGE_OFF Can only get here if there's a bug.
+        TF_CODING_ERROR("Acquiring while already acquired!");
+        // CODE_COVERAGE_ON
+    } else if (expired) {
+        // CODE_COVERAGE_OFF Can only get here if there's a bug.
+        TF_CODING_ERROR("Acquiring Python identity with expired Python "
+                        "object!");
+        TfLogStackTrace("Acquiring Python identity with expired Python "
+                        "object!");
+        // CODE_COVERAGE_ON
+    }
 }
 
 void Tf_PyIdentityHelper::Release(void const *key) {
@@ -335,29 +392,87 @@ void Tf_PyIdentityHelper::Release(void const *key) {
 
     TfPyLock lock;
 
-    _IdentityMap& _identityMap = _GetIdentityMap();
-    _IdentityMap::iterator i = _identityMap.find(key);
-    if (i == _identityMap.end())
-        return;
+    bool notAcquired = false;
+    {
+        // Drop the acquired reference after releasing the lock: that may
+        // destroy objects that erase identities.
+        _DeferredDecRefs decRefs;
+        std::lock_guard<Tf_PyMutex> guard(_GetIdentityMapMutex());
+        _IdentityMap& _identityMap = _GetIdentityMap();
+        _IdentityMap::iterator i = _identityMap.find(key);
+        if (i == _identityMap.end())
+            return;
 
-    i->second.Release();
+        Tf_PyIdHandle &handle = i->second;
+        notAcquired = !handle.acquired;
+        decRefs.Add(handle.acquired);
+        handle.acquired = nullptr;
+    }
+
+    if (notAcquired && !_identityRacesExpected) {
+        // CODE_COVERAGE_OFF Can only get here if there's a bug.
+        TF_CODING_ERROR("Releasing while not acquired!");
+        // CODE_COVERAGE_ON
+    }
 }
 
 
-static TfStaticData<vector<PyGILState_STATE> > _pyLocks;
+// TfRefBase calls these around the 1 -> 2 and 2 -> 1 reference count changes
+// of objects owned by Python, so they serialize those changes with each other
+// and with the identity changes they make.  PyGILState_Ensure provided that
+// with the GIL; free-threaded Python needs a lock too.
+//
+// No Python code may run while holding that lock: C++ code may hold its own
+// locks while changing reference counts (the SdfLayer registry, for example),
+// and Python code can destroy objects that take those locks.  The GIL avoided
+// this since such C++ code releases the GIL before blocking.  So identity
+// changes made while holding the lock defer dropping Python references (see
+// _DeferredDecRefs), and _UnlockPython drops them after releasing the lock.
+static Tf_PyMutex &_GetUniqueChangedMutex()
+{
+    static Tf_PyMutex *mutex = new Tf_PyMutex();
+    return *mutex;
+}
+
 static void _LockPython() {
     // Python may already be shut down -- if so, don't do anything.
     if (Py_IsInitialized()) {
-        _pyLocks->push_back(PyGILState_Ensure());
+        _pyLockStates.push_back(PyGILState_Ensure());
+        if (_pyLockStates.size() == 1) {
+            _GetUniqueChangedMutex().lock();
+        }
     }
 }
 static void _UnlockPython() {
-    // Python may already be shut down -- if so, don't do anything.
+    // Nothing to do if Python was shut down when _LockPython was called.
+    if (_pyLockStates.empty()) {
+        return;
+    }
+    PyGILState_STATE state = _pyLockStates.back();
+    _pyLockStates.pop_back();
+    if (_pyLockStates.empty()) {
+        _GetUniqueChangedMutex().unlock();
+        // Python may already be shut down -- if so, leak these references.
+        // Dropping them may lock again and defer more.
+        vector<PyObject *> decRefs;
+        while (Py_IsInitialized() && !_pendingDecRefs.empty()) {
+            decRefs.swap(_pendingDecRefs);
+            for (PyObject *obj: decRefs) {
+                Py_DECREF(obj);
+            }
+            decRefs.clear();
+        }
+    }
+    // Python may already be shut down -- if so, don't release.
     if (Py_IsInitialized()) {
-        PyGILState_STATE state = _pyLocks->back();
-        _pyLocks->pop_back();
         PyGILState_Release(state);
     }
+}
+
+static Tf_PyMutex &_GetOwnershipCacheMutex()
+{
+    static Tf_PyMutex *mutex = new Tf_PyMutex();
+    return *mutex;
 }
 
 void
@@ -373,15 +488,23 @@ Tf_PyOwnershipPtrMap::Insert(TfRefBase *refBase, void const *uniqueId)
             TfRefBase::SetUniqueChangedListener(l);
         });
 
+    // Record uniqueId before asking for notifications, which Lookup it.
+    {
+        std::lock_guard<Tf_PyMutex> guard(_GetOwnershipCacheMutex());
+        _cache[refBase] = uniqueId;
+    }
+
     // Make sure we get called when the object's refcount changes from 2 ->
-    // 1 or from 1 -> 2.
+    // 1 or from 1 -> 2.  This needs the listener's lock.
+    _LockPython();
     refBase->SetShouldInvokeUniqueChangedListener(true);
-    _cache[refBase] = uniqueId;
+    _UnlockPython();
 }
 
 void const *
 Tf_PyOwnershipPtrMap::Lookup(TfRefBase const *refBase)
 {
+    std::lock_guard<Tf_PyMutex> guard(_GetOwnershipCacheMutex());
     _CacheType::iterator i = _cache.find(refBase);
     if (i != _cache.end())
         return i->second;
@@ -393,8 +516,12 @@ Tf_PyOwnershipPtrMap::Lookup(TfRefBase const *refBase)
 void
 Tf_PyOwnershipPtrMap::Erase(TfRefBase *refBase)
 {
-    // Stop listening to when ptr's uniqueness changed.
+    // Stop listening to when ptr's uniqueness changed.  This needs the
+    // listener's lock.
+    _LockPython();
     refBase->SetShouldInvokeUniqueChangedListener(false);
+    _UnlockPython();
+    std::lock_guard<Tf_PyMutex> guard(_GetOwnershipCacheMutex());
     _cache.erase(refBase);
 }
 
