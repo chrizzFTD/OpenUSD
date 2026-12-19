@@ -79,7 +79,11 @@ namespace PXR_BOOST_NAMESPACE { namespace python {
 
 namespace detail
 {
-  PXR_BOOST_PYTHON_DECL PyObject* current_scope = 0;
+  PXR_BOOST_PYTHON_DECL PyObject*& current_scope()
+  {
+      static thread_local PyObject* scope = 0;
+      return scope;
+  }
 }
 
 }}

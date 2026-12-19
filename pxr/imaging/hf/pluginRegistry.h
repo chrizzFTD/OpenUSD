@@ -15,6 +15,7 @@
 #include "pxr/base/tf/type.h"
 
 #include <map>
+#include <mutex>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
@@ -159,10 +160,17 @@ private:
     // Plugin discovery is deferred until first use.
     bool                       _pluginCachePopulated;
 
+    // Guards the members above and the entries' reference counts, which
+    // may be used from several threads (for example, renderers created on
+    // different threads, or Python threads without the GIL).
+    mutable std::mutex         _mutex;
+
     // Use the Plug system to discover plugins from the meta data.
+    // Requires _mutex to be locked.
     void _DiscoverPlugins();
 
     // Find the plugin entry for the given plugin object.
+    // Requires _mutex to be locked.
     Hf_PluginEntry *_GetEntryForPlugin(HfPluginBase *plugin);
 
     ///

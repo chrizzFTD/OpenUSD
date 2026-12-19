@@ -21,9 +21,11 @@ namespace PXR_BOOST_NAMESPACE { namespace python {
 
 namespace detail
 {
-  // Making this a namespace-scope variable to avoid Cygwin issues.
+  // The current scope of the calling thread.  Each thread has its own, so
+  // that modules initialized on different threads at once (free-threaded
+  // Python) don't define their contents in each other's scope.
   // Use a PyObject* to avoid problems with static destruction after Py_Finalize
-  extern PXR_BOOST_PYTHON_DECL PyObject* current_scope;
+  PXR_BOOST_PYTHON_DECL PyObject*& current_scope();
 }
 
 class scope
@@ -44,23 +46,23 @@ class scope
 
 inline scope::scope(object const& new_scope)
     : object(new_scope)
-    , m_previous_scope(detail::current_scope)
+    , m_previous_scope(detail::current_scope())
 {
-    detail::current_scope = python::incref(new_scope.ptr());
+    detail::current_scope() = python::incref(new_scope.ptr());
 }
 
 inline scope::scope()
     : object(detail::borrowed_reference(
-                 detail::current_scope ? detail::current_scope : Py_None
+                 detail::current_scope() ? detail::current_scope() : Py_None
                  ))
-    , m_previous_scope(python::xincref(detail::current_scope))
+    , m_previous_scope(python::xincref(detail::current_scope()))
 {
 }
 
 inline scope::~scope()
 {
-    python::xdecref(detail::current_scope);
-    detail::current_scope = m_previous_scope;
+    python::xdecref(detail::current_scope());
+    detail::current_scope() = m_previous_scope;
 }
 
 namespace converter
@@ -75,9 +77,9 @@ namespace converter
 // Placing this after the specialization above suppresses a CWPro8.3 bug
 inline scope::scope(scope const& new_scope)
     : object(new_scope)
-    , m_previous_scope(detail::current_scope)
+    , m_previous_scope(detail::current_scope())
 {
-    detail::current_scope = python::incref(new_scope.ptr());
+    detail::current_scope() = python::incref(new_scope.ptr());
 }
 
 }} // namespace PXR_BOOST_NAMESPACE::python

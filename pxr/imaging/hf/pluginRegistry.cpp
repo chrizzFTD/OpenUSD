@@ -35,6 +35,7 @@ HfPluginRegistry::~HfPluginRegistry()
 void
 HfPluginRegistry::GetPluginDescs(HfPluginDescVector *plugins)
 {
+    std::lock_guard<std::mutex> lock(_mutex);
     if (!_pluginCachePopulated) {
         _DiscoverPlugins();
     }
@@ -56,6 +57,7 @@ HfPluginRegistry::GetPluginDescs(HfPluginDescVector *plugins)
 bool
 HfPluginRegistry::GetPluginDesc(const TfToken &pluginId, HfPluginDesc *desc)
 {
+    std::lock_guard<std::mutex> lock(_mutex);
     if (!_pluginCachePopulated) {
         _DiscoverPlugins();
     }
@@ -74,6 +76,7 @@ HfPluginRegistry::GetPluginDesc(const TfToken &pluginId, HfPluginDesc *desc)
 void
 HfPluginRegistry::AddPluginReference(HfPluginBase *plugin)
 {
+    std::lock_guard<std::mutex> lock(_mutex);
     Hf_PluginEntry *entry = _GetEntryForPlugin(plugin);
     if (entry == nullptr) {
         return;
@@ -89,6 +92,7 @@ HfPluginRegistry::ReleasePlugin(HfPluginBase *plugin)
         return;
     }
 
+    std::lock_guard<std::mutex> lock(_mutex);
     Hf_PluginEntry *entry = _GetEntryForPlugin(plugin);
     if (entry == nullptr) {
         return;
@@ -100,6 +104,7 @@ HfPluginRegistry::ReleasePlugin(HfPluginBase *plugin)
 bool
 HfPluginRegistry::IsRegisteredPlugin(const TfToken &pluginId)
 {
+    std::lock_guard<std::mutex> lock(_mutex);
     if (!_pluginCachePopulated) {
         _DiscoverPlugins();
     }
@@ -111,34 +116,44 @@ HfPluginRegistry::IsRegisteredPlugin(const TfToken &pluginId)
 HfPluginBase *
 HfPluginRegistry::GetPlugin(const TfToken &pluginId)
 {
-    if (!_pluginCachePopulated) {
-        _DiscoverPlugins();
+    TfType type;
+    {
+        std::lock_guard<std::mutex> lock(_mutex);
+        if (!_pluginCachePopulated) {
+            _DiscoverPlugins();
+        }
+
+        _TokenMap::const_iterator it = _pluginIndex.find(pluginId);
+        if (it == _pluginIndex.end()) {
+            return nullptr;
+        }
+
+        Hf_PluginEntry &entry = _pluginEntries[it->second];
+        if (entry.GetInstance() != nullptr) {
+            entry.IncRefCount();
+            return entry.GetInstance();
+        }
+        type = entry.GetType();
     }
 
-    _TokenMap::const_iterator it = _pluginIndex.find(pluginId);
-    if (it == _pluginIndex.end()) {
+    // If instance has not be created yet, make sure plugin is loaded.
+    // Don't hold the lock meanwhile: loading runs arbitrary code.
+    PlugRegistry &pluginRegistry = PlugRegistry::GetInstance();
+
+    PlugPluginPtr plugin = pluginRegistry.GetPluginForType(type);
+    if (!TF_VERIFY(plugin)) {
         return nullptr;
     }
 
-    Hf_PluginEntry &entry = _pluginEntries[it->second];
-
-    if (entry.GetInstance() == nullptr) {
-        // If instance has not be created yet, make sure plugin is loaded
-        PlugRegistry &pluginRegistry = PlugRegistry::GetInstance();
-
-        PlugPluginPtr plugin = pluginRegistry.GetPluginForType(entry.GetType());
-        if (!TF_VERIFY(plugin)) {
-            return nullptr;
-        }
-
-        if (!plugin->Load()) {
-            return nullptr;
-        }
+    if (!plugin->Load()) {
+        return nullptr;
     }
 
-    // This will create the instance if nessasary.
+    // This will create the instance if nessasary (another thread may have
+    // created it meanwhile).
+    std::lock_guard<std::mutex> lock(_mutex);
+    Hf_PluginEntry &entry = _pluginEntries[_pluginIndex.at(pluginId)];
     entry.IncRefCount();
-
 
     return entry.GetInstance();
 }
@@ -240,6 +255,7 @@ HfPluginRegistry::_GetEntryForPlugin(HfPluginBase *plugin)
 TfToken
 HfPluginRegistry::GetPluginId(const HfPluginBase * plugin) const
 {
+    std::lock_guard<std::mutex> lock(_mutex);
     for (const Hf_PluginEntry &entry : _pluginEntries) {
         if (entry.GetInstance() == plugin) {
             return entry.GetId();

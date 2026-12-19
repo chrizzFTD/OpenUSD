@@ -1,0 +1,26 @@
+{
+    "Plugins": [
+        {
+            # Using type "resource" instead of "library" to avoid dynamic
+            # library loading in the test environment.
+            # testHdRendererPluginRegistry.cpp defines the plugins below.
+            "Type": "resource",
+            "Name": "testHdRendererPlugins",
+
+            "Info": {
+                "Types": {
+                    "TestHdRendererPluginA" : {
+                        "bases": ["HdRendererPlugin"],
+                        "displayName": "Test A",
+                        "priority": 0
+                    },
+                    "TestHdRendererPluginB" : {
+                        "bases": ["HdRendererPlugin"],
+                        "displayName": "Test B",
+                        "priority": 1
+                    }
+                }
+            }
+        }
+    ]
+}

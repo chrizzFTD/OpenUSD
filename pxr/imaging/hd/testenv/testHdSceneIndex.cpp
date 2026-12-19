@@ -5,7 +5,9 @@
 // https://openusd.org/license.
 //
 #include <algorithm>
+#include <atomic>
 #include <iostream>
+#include <thread>
 #include <unordered_set>
 
 #include "pxr/imaging/hd/sceneIndex.h"
@@ -21,6 +23,8 @@
 #include "pxr/imaging/hd/primvarSchema.h"
 #include "pxr/imaging/hd/primvarsSchema.h"
 #include "pxr/imaging/hd/xformSchema.h"
+
+#include "pxr/base/tf/stringUtils.h"
 
 PXR_NAMESPACE_USING_DIRECTIVE
 
@@ -1857,6 +1861,80 @@ bool TestFlatteningSceneIndexInheritedPrimvars()
 
 //-----------------------------------------------------------------------------
 
+// HdSceneIndexNameRegistry is used from several threads, for example by
+// Python bindings that don't hold the GIL.  Its getters modify it too, since
+// they remove the names of expired scene indices.
+static bool
+TestSceneIndexNameRegistryThreadSafety()
+{
+    HdSceneIndexNameRegistry &registry =
+        HdSceneIndexNameRegistry::GetInstance();
+
+    // Kept alive for the whole test.
+    std::vector<HdRetainedSceneIndexRefPtr> kept;
+    for (size_t i = 0; i < 8; ++i) {
+        kept.push_back(HdRetainedSceneIndex::New());
+        registry.RegisterNamedSceneIndex(
+            TfStringPrintf("kept%zu", i), kept.back());
+    }
+
+    constexpr size_t numThreads = 8;
+    constexpr size_t numIterations = 2000;
+    std::atomic<size_t> failures(0);
+
+    auto work = [&registry, &failures](size_t threadIndex) {
+        for (size_t i = 0; i < numIterations; ++i) {
+            {
+                // Expires at the end of this scope, so other threads find
+                // an expired name to remove.
+                HdRetainedSceneIndexRefPtr expiring =
+                    HdRetainedSceneIndex::New();
+                registry.RegisterNamedSceneIndex(
+                    TfStringPrintf("expiring%zu_%zu", threadIndex, i % 16),
+                    expiring);
+            }
+            const std::vector<std::string> names =
+                registry.GetRegisteredNames();
+            if (names.size() < 8) {
+                ++failures;
+            }
+            if (!registry.GetNamedSceneIndex(
+                    TfStringPrintf("kept%zu", i % 8))) {
+                ++failures;
+            }
+            registry.GetNamedSceneIndex(
+                TfStringPrintf("expiring%zu_%zu", threadIndex, i % 16));
+        }
+    };
+
+    std::vector<std::thread> threads;
+    for (size_t i = 0; i < numThreads; ++i) {
+        threads.emplace_back(work, i);
+    }
+    for (std::thread &thread : threads) {
+        thread.join();
+    }
+
+    // Only the kept names remain once the expired ones are removed.
+    std::vector<std::string> names = registry.GetRegisteredNames();
+    std::sort(names.begin(), names.end());
+    const std::vector<std::string> expected = {
+        "kept0", "kept1", "kept2", "kept3",
+        "kept4", "kept5", "kept6", "kept7" };
+    if (names != expected) {
+        std::cerr << "Registered names: " << TfStringJoin(names, ", ")
+                  << std::endl;
+        return false;
+    }
+    if (failures != 0) {
+        std::cerr << failures << " lookups failed" << std::endl;
+        return false;
+    }
+    return true;
+}
+
+//-----------------------------------------------------------------------------
+
 #define xstr(s) str(s)
 #define str(s) #s
 #define TEST(X) std::cout << (++i) << ") " <<  str(X) << "..." << std::endl; \
@@ -1878,6 +1956,7 @@ main(int argc, char**argv)
     TEST(TestDependencyForwardingSceneIndex);
     TEST(TestDependencyForwardingSceneIndexEviction);
     TEST(TestDependencyForwardingSceneIndexForDependentDependencies);
+    TEST(TestSceneIndexNameRegistryThreadSafety);
 
     //--------------------------------------------------------------------------
     std::cout << "DONE testHdSceneIndex" << std::endl;

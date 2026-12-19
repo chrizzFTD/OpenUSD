@@ -503,6 +503,9 @@ boost_python_test("enum"
 boost_python_test("exception_translator")
 boost_python_test("module_nogil")
 
+boost_python_test("module_scope_threads")
+boost_python_test_module("module_scope_threads_other")
+
 boost_python_test("pearu1"
     SCRIPT "test/test_cltree.py"
     MODULE_NAME "cltree"
