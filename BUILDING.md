@@ -153,6 +153,12 @@ to restore the layout used by older USD releases:
 -DPXR_PYTHON_INSTALL_DIR=lib/python
 ```
 
+With a free-threaded build of Python (PEP 703), importing USD's Python modules
+enables the GIL. Specifying the cmake flag
+`PXR_ENABLE_PYTHON_FREE_THREADING=ON` declares that the modules can run without
+it. This is experimental: only the core libraries have been checked for
+thread safety without the GIL, and imaging and usdview have not.
+
 Python must be set up to discover the bindings in order to use them and the
 components that depend on them. This is typically done by adding the install
 directory to the `PYTHONPATH` environment variable. Note that with the default

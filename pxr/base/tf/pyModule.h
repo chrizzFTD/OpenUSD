@@ -54,6 +54,16 @@ void TF_PP_CAT(init_module_, MFB_PACKAGE_NAME)() {
 
 PXR_NAMESPACE_CLOSE_SCOPE
 
+// Free-threaded builds of Python (Py_GIL_DISABLED) enable the GIL when they
+// import a module that does not declare that it can run without it.  Building
+// with the PXR_ENABLE_PYTHON_FREE_THREADING CMake option declares that.  With
+// the GIL, this has no effect.
+#ifdef PXR_PYTHON_MODULE_GIL_NOT_USED
+#define TF_PY_MODULE_GIL_NOT_USED true
+#else
+#define TF_PY_MODULE_GIL_NOT_USED false
+#endif
+
 // When we generate boost python bindings for a library named Foo, 
 // we generate a python package that has __init__.py and _Foo.so, 
 // and we put all the python bindings in _Foo.so.  The __init__.py 
@@ -81,7 +91,8 @@ PyObject* TF_PP_CAT(PyInit__, MFB_PACKAGE_NAME)() {
 
     PXR_NAMESPACE_USING_DIRECTIVE
     return pxr_boost::python::detail::init_module(moduledef,
-                TF_PP_CAT(init_module_, MFB_PACKAGE_NAME));
+                TF_PP_CAT(init_module_, MFB_PACKAGE_NAME),
+                TF_PY_MODULE_GIL_NOT_USED);
 }
 
 // We also support the case where both the library contents and the 
@@ -114,7 +125,8 @@ PyObject* TF_PP_CAT(PyInit_lib, MFB_PACKAGE_NAME)() {
 
     PXR_NAMESPACE_USING_DIRECTIVE
     return pxr_boost::python::detail::init_module(moduledef, 
-                TF_PP_CAT(init_module_, MFB_PACKAGE_NAME));
+                TF_PP_CAT(init_module_, MFB_PACKAGE_NAME),
+                TF_PY_MODULE_GIL_NOT_USED);
 }
 
 

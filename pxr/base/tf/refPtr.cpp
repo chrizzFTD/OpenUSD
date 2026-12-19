@@ -15,6 +15,10 @@
 
 PXR_NAMESPACE_OPEN_SCOPE
 
+// See the comment at the top of Tf_RefPtr_UniqueChangedCounter: until we hold
+// the listener's lock, the count can change sign, so we change it only by
+// compare-exchange.  While we hold the lock, its sign is fixed.
+
 void
 Tf_RefPtr_UniqueChangedCounter
 ::_AddRefMaybeLocked(TfRefBase const *refBase, int prevCount)
@@ -23,7 +27,8 @@ Tf_RefPtr_UniqueChangedCounter
     auto &counter = refBase->_GetRefCount();
     // While we haven't seen a -1, just try to bump the count.
     while (prevCount != -1) {
-        if (counter.compare_exchange_weak(prevCount, prevCount-1, relaxed)) {
+        const int newCount = prevCount < 0 ? prevCount-1 : prevCount+1;
+        if (counter.compare_exchange_weak(prevCount, newCount, relaxed)) {
             return;
         }
     }
@@ -31,10 +36,14 @@ Tf_RefPtr_UniqueChangedCounter
     TfRefBase::UniqueChangedListener const &
         listener = TfRefBase::_uniqueChangedListener;
     listener.lock();
-    prevCount = counter.fetch_add(-1, relaxed);
-    if (prevCount == -1) {
-        // Invoke uniqueness changed listener.
-        listener.func(refBase, false);
+    if (counter.load(relaxed) < 0) {
+        prevCount = counter.fetch_add(-1, relaxed);
+        if (prevCount == -1) {
+            // Invoke uniqueness changed listener.
+            listener.func(refBase, false);
+        }
+    } else {
+        counter.fetch_add(1, relaxed);
     }
     listener.unlock();
 }
@@ -43,52 +52,52 @@ bool
 Tf_RefPtr_UniqueChangedCounter
 ::_RemoveRefMaybeLocked(TfRefBase const *refBase, int prevCount)
 {
+    const auto relaxed = std::memory_order_relaxed;
     const auto release = std::memory_order_release;
     auto &counter = refBase->_GetRefCount();
     // While we haven't seen a -2, just try to drop the count.
     while (prevCount != -2) {
-        if (counter.compare_exchange_weak(prevCount, prevCount+1, release)) {
-            return prevCount == -1;
+        const int newCount = prevCount < 0 ? prevCount+1 : prevCount-1;
+        if (counter.compare_exchange_weak(
+                prevCount, newCount, release, relaxed)) {
+            return prevCount == -1 || prevCount == 1;
         }
     }
     // We saw a -2, so we'll pay for the locking.
     TfRefBase::UniqueChangedListener const &listener =
         TfRefBase::_uniqueChangedListener;
     listener.lock();
-    prevCount = counter.fetch_add(1, release);
-    if (prevCount == -2) {
-        // Invoke uniqueness changed listener.
-        listener.func(refBase, true);
+    bool isLast;
+    if (counter.load(relaxed) < 0) {
+        prevCount = counter.fetch_add(1, release);
+        if (prevCount == -2) {
+            // Invoke uniqueness changed listener.
+            listener.func(refBase, true);
+        }
+        isLast = prevCount == -1;
+    } else {
+        isLast = counter.fetch_sub(1, release) == 1;
     }
     listener.unlock();
-    return prevCount == -1;
+    return isLast;
 }
 
 bool
 Tf_RefPtr_UniqueChangedCounter
 ::AddRefIfNonzero(TfRefBase const *refBase)
 {
-    // Read the current value, and try to CAS it one greater if it looks like we
-    // won't take it 1 -> 2.  If we're successful at this, we can skip the whole
-    // locking business.  If instead the current count is 1, we pay the price
-    // with the locking stuff.
+    // Read the current value, and try to CAS it one greater (in magnitude) if
+    // it looks like we won't take it 1 -> 2.  If we're successful at this, we
+    // can skip the whole locking business.  If instead the current count is
+    // 1, we pay the price with the locking stuff.
     auto &counter = refBase->_GetRefCount();
     int prevCount = counter.load();
 
-    // If we don't need to worry about locking, just try to bump the count.
-    while (prevCount > 0) {
-        if (counter.compare_exchange_weak(prevCount, prevCount+1)) {
+    // Note! Counts are negative when we must invoke the listener.
+    while (prevCount != 0 && prevCount != -1) {
+        const int newCount = prevCount < 0 ? prevCount-1 : prevCount+1;
+        if (counter.compare_exchange_weak(prevCount, newCount)) {
             return true;
-        }
-    }
-
-    // Note! Counts are negative here.
-    // See if we can CAS to one more ref without locking.
-    if (prevCount < 0) {
-        while (prevCount != 0 && prevCount != -1) {
-            if (counter.compare_exchange_weak(prevCount, prevCount-1)) {
-                return true;
-            }
         }
     }
 
@@ -101,8 +110,10 @@ Tf_RefPtr_UniqueChangedCounter
     TfRefBase::UniqueChangedListener const &
         listener = TfRefBase::_uniqueChangedListener;
     listener.lock();
+    prevCount = counter.load();
     while (prevCount != 0) {
-        if (counter.compare_exchange_weak(prevCount, prevCount-1)) {
+        const int newCount = prevCount < 0 ? prevCount-1 : prevCount+1;
+        if (counter.compare_exchange_weak(prevCount, newCount)) {
             if (prevCount == -1) {
                 // Invoke uniqueness changed listener.
                 listener.func(refBase, false);

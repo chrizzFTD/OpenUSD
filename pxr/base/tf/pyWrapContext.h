@@ -12,11 +12,13 @@
 #include "pxr/base/tf/singleton.h"
 
 #include <string>
-#include <vector>
 
 PXR_NAMESPACE_OPEN_SCOPE
 
 // This is used internally by the Tf python wrapping infrastructure.
+//
+// The context is the module that the calling thread is wrapping.  Threads can
+// import (and so wrap) modules concurrently, so each thread has its own.
 
 class Tf_PyWrapContextManager {
     Tf_PyWrapContextManager(const Tf_PyWrapContextManager&) = delete;
@@ -31,25 +33,17 @@ class Tf_PyWrapContextManager {
         return TfSingleton<This>::GetInstance();
     }
 
-    std::string GetCurrentContext() const {
-        return _contextStack.empty() ? std::string() : _contextStack.back();
-    }
+    std::string GetCurrentContext() const;
 
-    void PushContext(std::string const &ctx) {
-        _contextStack.push_back(ctx);
-    }
+    void PushContext(std::string const &ctx);
 
-    void PopContext() {
-        _contextStack.pop_back();
-    }
+    void PopContext();
 
   private:
 
     Tf_PyWrapContextManager();
 
     friend class TfSingleton<This>;
-
-    std::vector<std::string> _contextStack;
 };
 
 PXR_NAMESPACE_CLOSE_SCOPE

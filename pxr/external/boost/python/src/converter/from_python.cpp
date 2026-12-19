@@ -16,7 +16,6 @@
 
 #include "pxr/external/boost/python/handle.hpp"
 #include "pxr/external/boost/python/detail/raw_pyobject.hpp"
-#include "pxr/external/boost/python/detail/pymutex.hpp"
 #include "pxr/external/boost/python/cast.hpp"
 
 #include <vector>
@@ -146,13 +145,15 @@ namespace
 {
   // Prevent looping in implicit conversions. This could/should be
   // much more efficient, but will work for now.
+  //
+  // The marks are per thread: a conversion in progress on one thread must
+  // not make the same conversion fail on another, which free-threaded Python
+  // allows to run concurrently.
   typedef std::vector<rvalue_from_python_chain const*> visited_t;
-  static visited_t visited;
+  static thread_local visited_t visited;
 
   inline bool visit(rvalue_from_python_chain const* chain)
   {
-      PXR_BOOST_PYTHON_LOCK_STATE();
-
       visited_t::iterator const p = std::lower_bound(visited.begin(), visited.end(), chain);
       if (p != visited.end() && *p == chain)
           return false;
@@ -168,8 +169,6 @@ namespace
 
       ~unvisit()
       {
-          PXR_BOOST_PYTHON_LOCK_STATE();
-
           visited_t::iterator const p = std::lower_bound(visited.begin(), visited.end(), chain);
           assert(p != visited.end());
           visited.erase(p);

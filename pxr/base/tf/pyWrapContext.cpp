@@ -11,14 +11,33 @@
 #include "pxr/base/tf/diagnosticLite.h"
 #include "pxr/base/tf/instantiateSingleton.h"
 
+#include <vector>
+
 PXR_NAMESPACE_OPEN_SCOPE
 
 TF_INSTANTIATE_SINGLETON(Tf_PyWrapContextManager);
 
-Tf_PyWrapContextManager::Tf_PyWrapContextManager()
+// The calling thread's stack of context names.
+static thread_local std::vector<std::string> _contextStack;
+
+Tf_PyWrapContextManager::Tf_PyWrapContextManager() = default;
+
+std::string
+Tf_PyWrapContextManager::GetCurrentContext() const
 {
-    // initialize the stack of context names
-    _contextStack.clear();
+    return _contextStack.empty() ? std::string() : _contextStack.back();
+}
+
+void
+Tf_PyWrapContextManager::PushContext(std::string const &ctx)
+{
+    _contextStack.push_back(ctx);
+}
+
+void
+Tf_PyWrapContextManager::PopContext()
+{
+    _contextStack.pop_back();
 }
 
 PXR_NAMESPACE_CLOSE_SCOPE

@@ -51,6 +51,12 @@ struct Tf_PyIdentityHelper
     TF_API
     static void Set(void const *id, PyObject *obj);
 
+    // Set the identity of ptr to be the python object \a obj, unless it
+    // already has one that has not expired.  Return a new reference to the
+    // identity in effect: \a obj, or the existing python object.
+    TF_API
+    static PyObject *SetOrGet(void const *id, PyObject *obj);
+
     // Return a new reference to the python object associated with ptr.  If
     // there is none, return 0.
     TF_API
@@ -207,6 +213,34 @@ Tf_PySetPythonIdentity(Ptr const &ptr, PyObject *obj)
         // it from the map.
         ptr.EnableExtraNotification();
     }
+}
+
+// Make obj the python identity of ptr, unless ptr already has one that has not
+// expired.  Return a new reference to ptr's identity.  Unlike
+// Tf_PySetPythonIdentity, this is safe when another thread may establish an
+// identity for ptr concurrently.
+template <class Ptr>
+std::enable_if_t<Tf_PyIsRefPtr<Ptr>::value, PyObject *>
+Tf_PyEstablishPythonIdentity(Ptr const &, PyObject *obj)
+{
+    Py_INCREF(obj);
+    return obj;
+}
+
+template <class Ptr>
+std::enable_if_t<!Tf_PyIsRefPtr<Ptr>::value, PyObject *>
+Tf_PyEstablishPythonIdentity(Ptr const &ptr, PyObject *obj)
+{
+    if (!ptr.GetUniqueIdentifier()) {
+        Py_INCREF(obj);
+        return obj;
+    }
+    PyObject *ret = Tf_PyIdentityHelper::SetOrGet(ptr.GetUniqueIdentifier(),
+                                                  obj);
+    // Make sure we hear about it when this weak base dies so we can remove
+    // it from the map.
+    ptr.EnableExtraNotification();
+    return ret;
 }
 
 template <class Ptr>

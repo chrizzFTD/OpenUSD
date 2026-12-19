@@ -1090,6 +1090,14 @@ function(_pxr_python_module NAME)
             MFB_PACKAGE_MODULE=${pyModuleName}
     )
 
+    # Declare that the module can run without the GIL (see tf/pyModule.h).
+    if(PXR_ENABLE_PYTHON_FREE_THREADING)
+        target_compile_definitions(${LIBRARY_NAME}
+            PRIVATE
+                PXR_PYTHON_MODULE_GIL_NOT_USED
+        )
+    endif()
+
     _pxr_target_link_libraries(${LIBRARY_NAME}
         ${NAME}
         ${PXR_MALLOC_LIBRARY}
