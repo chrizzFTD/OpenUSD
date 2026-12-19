@@ -149,8 +149,9 @@ Free-threading in the build:
   - Tf registries (enums, notice generators, object finders, wrap context).
 - Stress scripts used for this live only in the session scratchpad; the regression test
   is `testSdfLayer.py` `test_PythonWrappersThreadSafety`.
-- Not done yet: imaging and usdview audit, a TSan build, Windows (`Py_GIL_DISABLED` must
-  be defined by the build there, and nothing does), tagging modules with `EXT_SUFFIX`.
+- Imaging and usdview: see "Free-threaded Python with imaging and usdview" below.
+- Not done yet: a TSan build, Windows (`Py_GIL_DISABLED` must be defined by the build
+  there, and nothing does), tagging modules with `EXT_SUFFIX`.
 
 Baseline (dev `114ff24e4` + `claude/python-3.15t-core`, Python 3.15.3t,
 RelWithDebInfo): 1035/1040 pass in about 2 min; the 5 root-permission tests listed
@@ -162,6 +163,96 @@ no `PYTHON_GIL`, and grill's `test_usd.py` and `test_cook.py` (13 tests) pass wi
 `PYTHON_GIL`. Without the option, grill's `filterwarnings = error` turns the GIL warning
 into a collection error, so set `PYTHON_GIL=1` or `PYTHON_GIL=0`. `PYTHON_GIL=1`
 makes Boost.Python's `python_module_nogil` test fail (it expects the GIL off).
+
+### Free-threaded Python with imaging and usdview (3.15t)
+
+Branch `claude/python-3.15t-imaging` (stacked on `claude/python-3.15t-nogil`). Its own
+prefix and build tree again: `/opt/usd-ft-img`, `/home/user/usd-build-ft-img`.
+
+```bash
+export MAMBA_ROOT_PREFIX=/opt/micromamba
+micromamba create -y -p /opt/usd-ft-img -c conda-forge python-freethreading=3.15 \
+  "libpython=*=*cp315t*" tbb-devel libopensubdiv libmaterialx glfw pyopengl jinja2 \
+  "cmake>=3.26,<4" ninja ccache graphviz "networkx>=3.4" "pydot>=3.0.1" numpy pytest pytest-cov pip
+# PySide6 free-threaded preview (no cp315t PySide6 on conda-forge or PyPI). Release assets
+# download; the releases page and API don't, so the wheel names follow the usual pattern:
+B=https://github.com/ctismer/pyside6-freethreading/releases/download/v6.12.1a4-ft-preview4
+T=cp315-cp315t-manylinux_2_34_x86_64.whl
+for w in shiboken6-6.12.1a4 PySide6_Essentials-6.12.1a4 PySide6_Addons-6.12.1a4 PySide6-6.12.1a4 \
+         PySide6_WebEngine-6.12.1.140a4 PySide6_Pdf-6.12.1.140a4; do curl -sfLO $B/$w-$T; done
+/opt/usd-ft-img/bin/python -m pip install --no-index ./*.whl "grill-names>=2.6.0"
+apt-get install -y libb2-1 libmtdev1t64 libwayland-server0   # Qt libs in the wheels need them
+export PATH=/opt/usd-ft-img/bin:$PATH USD_BUILD=/home/user/usd-build-ft-img
+export CCACHE_DIR=/home/user/.ccache-usd CCACHE_BASEDIR=/home/user CCACHE_COMPILERCHECK=content CCACHE_NOHASHDIR=1
+cmake -S /home/user/OpenUSD -B $USD_BUILD -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+  -DPXR_ENABLE_PYTHON_FREE_THREADING=ON -DCMAKE_INSTALL_PREFIX=/opt/usd-ft-img \
+  -DCMAKE_PREFIX_PATH=/opt/usd-ft-img -DPython3_EXECUTABLE=/opt/usd-ft-img/bin/python \
+  -DPXR_PY_UNDEFINED_DYNAMIC_LOOKUP=ON -DCMAKE_EXE_LINKER_FLAGS=-Wl,--no-as-needed \
+  -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_C_COMPILER_LAUNCHER=ccache \
+  -DPXR_BUILD_IMAGING=ON -DPXR_BUILD_USD_IMAGING=ON -DPXR_BUILD_USDVIEW=ON \
+  -DPXR_ENABLE_MATERIALX_SUPPORT=ON -DPXR_BUILD_TUTORIALS=OFF -DPXR_BUILD_TESTS=ON
+ninja -C $USD_BUILD -k 0 install                  # about 48 min cold on 4 cores, 13 GB build tree
+python -m pip install --no-deps -e /home/user/grill
+(cd /home/user/grill && QTWEBENGINE_DISABLE_SANDBOX=1 xvfb-run -a python -m pytest)
+cd $USD_BUILD && xvfb-run -a -s "-screen 0 1920x1080x24" \
+  ctest -j4 --timeout 900 --output-on-failure -E "testWorkThreadLimitsDefault|_Perf_" -LE flaky
+```
+
+- conda-forge has every imaging dependency for `cp315t` except `gdb` (it pins a GIL
+  Python): use the system `/usr/bin/gdb`.
+- PySide6 6.12.1a4 preview: QtCore, QtGui, QtWidgets, QtOpenGL(Widgets), QtSvg and
+  QtCharts load and keep the GIL off. `PySide6_WebEngine` holds only translations, so
+  there is no `QtWebEngine*`; grill falls back to its pixmap SVG view.
+- With the option ON, importing every `pxr` module (`UsdImagingGL`, `UsdAppUtils`,
+  `Usdviewq` and its `appController` included), PySide6, PyOpenGL, numpy, networkx and
+  pydot keeps the GIL off with `-W error`. usdview needs no GIL and renders ALab
+  (`--camera /root/camera01/GEO/renderCam_hrc/renderCam_buffer/renderCam_srt/renderCam`,
+  about 30 s for the first frame on llvmpipe).
+- Don't run usdview with `-W error` / `PYTHONWARNINGS=error`: PySide6 6.12 deprecates
+  `app.exec_()`, which usdviewq calls, so usdview exits after the first frame. Use
+  `-W error::RuntimeWarning` to still catch a re-enabled GIL. Running grill's tests with
+  `python -W error` fails too: pyparsing turns on its diagnostics whenever
+  `sys.warnoptions` is set, and pydot's grammar then warns. grill's own
+  `filterwarnings = error` is enough.
+- Audit: imaging, usdImaging and usdviewq hold no `TfPyLock` and call no Python from
+  render threads (the engine releases the GIL around Hydra with
+  `TF_PY_ALLOW_THREADS_IN_SCOPE`). What the GIL used to serialize, each a commit:
+  - `HfPluginRegistry` (renderer and scene index plugins): lazy discovery and plugin
+    reference counts had no lock. Now a `std::mutex` (C++ state, also used without
+    Python, so not `Tf_PyMutex`); `GetPlugin` doesn't hold it while loading a plugin.
+    Test: `testHdRendererPluginRegistry` (segfaulted every run without the lock).
+  - `HdSceneIndexNameRegistry`: its getters erase expired names, so even concurrent
+    `Usdviewq.HydraObserver.GetRegisteredSceneIndexNames()` calls raced. Now a
+    `std::mutex`. Test: `testHdSceneIndex` `TestSceneIndexNameRegistryThreadSafety`.
+  - Boost.Python's `detail::current_scope` was a global: `pxr` modules imported on
+    different threads at once defined their contents in each other's module
+    (`pxr.UsdImagingGL` without `Engine`, `None` scopes). Now per thread, behind an
+    exported accessor. Test: `python_module_scope_threads`.
+- Known, not fixed:
+  - Concurrent first imports of `pxr` modules can deadlock: one thread `dlopen`s a pxr
+    library (loader lock held) whose static initializers create a `TfSingleton`, which
+    drops and retakes the GIL (`Tf_SingletonPyGILDropper`), while another thread holds
+    the GIL and waits in `dlopen`. On 3.15t the GIL is on while CPython runs a
+    single-phase module init. Not specific to free threading: with `PYTHON_GIL=1` it
+    hung 18 of 40 runs, with the GIL off 8 of 60. Import `pxr` modules on one thread
+    first.
+  - `HdSceneIndexBase` observers (`AddObserver`) aren't thread-safe, so many
+    `Usdviewq.HydraObserver`s targeting one scene index from different threads crash.
+    Scene indices aren't meant for concurrent mutation; with the GIL, Python serialized
+    these calls.
+- Stress scripts (session scratchpad, not committed): the core `ft_stress.py` from PR #17,
+  plus imaging scenarios (`values`, `apputils`, `usdviewq`, `plugins`, `names` with
+  engines created and destroyed on the main thread) and concurrent `pxr` imports.
+- Ad-hoc GL scripts: create a GL context with a `QOpenGLWidget` like
+  `testUsdAppUtilsFrameRecorder.py`, and keep it current.
+
+Baseline (this branch, Python 3.15.3t, PySide6 6.12.1a4 preview, RelWithDebInfo, option
+ON, no `PYTHON_GIL`): 1805/1832 pass in about 17 min. The 27 failures are exactly the
+GIL build's expected ones listed under "Full build with imaging and usdview" (5 as root,
+9 `testHdStCodeGen_GL_*`, 9 `testHdStMaterialXShaderGen_*`, 4 llvmpipe limits); the
+2 extra tests are this branch's `testHdRendererPluginRegistry` and
+`python_module_scope_threads`. grill's 33 tests pass, and the core and imaging stress
+scenarios report 0 errors with `gil=False` (8 threads).
 
 ## Core build in the "OpenUSD" cloud environment (Pyodide work)
 
