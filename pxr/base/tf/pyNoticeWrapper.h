@@ -35,7 +35,7 @@ struct Tf_PyNoticeObjectGenerator {
     template <typename T>
     static void Register() {
         // XXX this stuff should be keyed directly off TfType now
-        (*_generators)[typeid(T).name()] = This::_Generate<T>;
+        _Register(typeid(T).name(), This::_Generate<T>);
     }
     
     // Produce a pxr_boost::python::object for the correct derived type of \a n.
@@ -49,9 +49,9 @@ private:
         return pxr_boost::python::object(static_cast<T const &>(n));
     }
 
-    static MakeObjectFunc _Lookup(TfNotice const &n);
+    TF_API static void _Register(char const *typeName, MakeObjectFunc func);
 
-    TF_API static TfStaticData<std::map<std::string, MakeObjectFunc> > _generators;
+    static MakeObjectFunc _Lookup(TfNotice const &n);
 
 };
 

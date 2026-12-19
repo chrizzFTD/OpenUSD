@@ -81,6 +81,11 @@ class Tf_PyEnumRegistry {
     TF_API
     PyObject *_ConvertEnumToPython(TfEnum const &e);
 
+    // Set *e to the enum value registered for obj and return true, or return
+    // false if there is none.
+    TF_API
+    bool _FindEnum(PyObject *obj, TfEnum *e);
+
     template <typename T>
     struct _EnumFromPython {
         _EnumFromPython() {
@@ -88,18 +93,17 @@ class Tf_PyEnumRegistry {
                 (&convertible, &construct, pxr_boost::python::type_id<T>());
         }
         static void *convertible(PyObject *obj) {
-            TfHashMap<PyObject *, TfEnum, _ObjectHash> const &o2e =
-                Tf_PyEnumRegistry::GetInstance()._objectsToEnums;
-            TfHashMap<PyObject *, TfEnum, _ObjectHash>::const_iterator
-                i = o2e.find(obj);
+            TfEnum e;
+            const bool found =
+                Tf_PyEnumRegistry::GetInstance()._FindEnum(obj, &e);
             // In the case of producing a TfEnum or an integer, any
             // registered enum type is fine.  In all other cases, the
             // enum types must match.
             if (std::is_same<T, TfEnum>::value ||
                 (std::is_integral<T>::value && !std::is_enum<T>::value))
-                return i != o2e.end() ? obj : 0;
+                return found ? obj : 0;
             else
-                return (i != o2e.end() && i->second.IsA<T>()) ? obj : 0;
+                return (found && e.IsA<T>()) ? obj : 0;
         }
         static void construct(PyObject *src, pxr_boost::python::converter::
                               rvalue_from_python_stage1_data *data) {
@@ -114,11 +118,12 @@ class Tf_PyEnumRegistry {
         // value to other enum/integral types.
         template <typename U>
         static U _GetEnumValue(PyObject *src, U *) {
-            return U(Tf_PyEnumRegistry::GetInstance()._objectsToEnums[src].
-                GetValueAsInt());
+            return U(_GetEnumValue(src, (TfEnum *)0).GetValueAsInt());
         }
         static TfEnum _GetEnumValue(PyObject *src, TfEnum *) {
-            return Tf_PyEnumRegistry::GetInstance()._objectsToEnums[src];
+            TfEnum e;
+            Tf_PyEnumRegistry::GetInstance()._FindEnum(src, &e);
+            return e;
         }
     };
 
@@ -138,6 +143,10 @@ class Tf_PyEnumRegistry {
         }
     };
     
+    // Values are registered when modules are wrapped, and when converting
+    // unregistered values to Python; they are looked up when converting
+    // values, possibly on other threads.  Access them only while holding the
+    // lock in pyEnum.cpp.
     TfHashMap<TfEnum, PyObject *, TfHash> _enumsToObjects;
     TfHashMap<PyObject *, TfEnum, _ObjectHash> _objectsToEnums;
 
