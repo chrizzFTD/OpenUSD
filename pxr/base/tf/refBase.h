@@ -89,6 +89,8 @@ public:
         return GetCurrentCount() == 1;
     }
 
+    // Callers must hold the UniqueChangedListener's lock: TfRefPtr relies on
+    // the sign of the count not changing while it holds that lock.
     void SetShouldInvokeUniqueChangedListener(bool shouldCall) {
         int curValue = _refCount.load(std::memory_order_relaxed);
         while ((curValue > 0 && shouldCall) ||

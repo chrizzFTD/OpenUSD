@@ -464,6 +464,10 @@ Tf_RefPtrTracker_Assign(const void*, const TfRefBase *,
 // It may lock and invoke the unique changed listener, if the reference count
 // becomes unique or non-unique.
 struct Tf_RefPtr_UniqueChangedCounter {
+    // TfRefBase::SetShouldInvokeUniqueChangedListener() negates the count
+    // while holding the listener's lock, possibly while other threads change
+    // the count without it.  So outside the lock, change the count only by
+    // compare-exchange, which fails if its sign changed.
     static inline void
     AddRef(TfRefBase const *refBase) {
         if (ARCH_UNLIKELY(!refBase)) {
@@ -473,22 +477,17 @@ struct Tf_RefPtr_UniqueChangedCounter {
         // Read the current count value.
         std::atomic_int &counter = refBase->_GetRefCount();
         int prevCount = counter.load(relaxed);
-        if (ARCH_UNLIKELY(prevCount < 0)) {
-            // We need to invoke the unique changed listener if count goes from
-            // -1 -> -2.  Try to CAS the value to one more count if it looks
-            // like we won't take it from -1 -> -2.  If that works, we're done.
-            // If not, we'll call an out-of-line function that handles the
-            // locking part.
-            if (prevCount != -1 && counter.
-                compare_exchange_weak(prevCount, prevCount-1, relaxed)) {
-                return;
-            }
-            _AddRefMaybeLocked(refBase, prevCount);
+        // A negative count means we must invoke the unique changed listener
+        // if it goes from -1 -> -2.  Try to CAS the value to one more count if
+        // it looks like we won't do that.  If that works, we're done.  If not,
+        // we'll call an out-of-line function that handles the locking part.
+        if (ARCH_LIKELY(prevCount > 0 || prevCount < -1) &&
+            counter.compare_exchange_weak(
+                prevCount, prevCount > 0 ? prevCount+1 : prevCount-1,
+                relaxed)) {
+            return;
         }
-        else {
-            // Just bump the count.
-            counter.fetch_add(1, relaxed);
-        }
+        _AddRefMaybeLocked(refBase, prevCount);
     }
 
     static inline bool
@@ -501,22 +500,18 @@ struct Tf_RefPtr_UniqueChangedCounter {
         // Read the current count value.
         std::atomic_int &counter = refBase->_GetRefCount();
         int prevCount = counter.load(relaxed);
-        if (ARCH_UNLIKELY(prevCount < 0)) {
-            // We need to invoke the unique changed listener if count goes from
-            // -2 -> -1.  Try to CAS the value to one less count if it looks
-            // like we won't take it from -2 -> -1.  If that works, we're done.
-            // If not, we'll call an out-of-line function that handles the
-            // locking part.
-            if (prevCount != -2 && counter.
-                compare_exchange_weak(prevCount, prevCount+1, release)) {
-                return prevCount == -1;
-            }
-            return _RemoveRefMaybeLocked(refBase, prevCount);
+        // A negative count means we must invoke the unique changed listener
+        // if it goes from -2 -> -1.  Try to CAS the value to one less count if
+        // it looks like we won't do that, or drop the last reference.  If that
+        // works, we're done.  If not, we'll call an out-of-line function that
+        // handles the locking part.
+        if (ARCH_LIKELY(prevCount > 0 || prevCount < -2) &&
+            counter.compare_exchange_weak(
+                prevCount, prevCount > 0 ? prevCount-1 : prevCount+1,
+                release, relaxed)) {
+            return prevCount == 1;
         }
-        else {
-            // Just drop the count.
-            return counter.fetch_sub(1, release) == 1;
-        }
+        return _RemoveRefMaybeLocked(refBase, prevCount);
     }
 
     // Increment ptr's count if it is not zero.  Return true if done so
